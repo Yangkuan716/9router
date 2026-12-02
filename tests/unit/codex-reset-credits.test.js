@@ -60,6 +60,18 @@ describe("Codex reset credits", () => {
     expect(selectCodexResetCredit(result.credits, Date.parse("2051-01-01"))?.id).toBe("none");
   });
 
+  it("distinguishes a missing expiry from an explicit no-expiry credit", async () => {
+    const missing = credit("a-missing", { expires_at: undefined });
+    const none = credit("z-none");
+    mocks.proxyAwareFetch.mockResolvedValueOnce(list(missing, none)).mockResolvedValueOnce(list(missing, none));
+    const result = await get();
+    expect(result.credits.find(c => c.id === missing.id)).not.toHaveProperty("expiresAt");
+    expect(result.nextCredit).toMatchObject({ id: none.id, expiresAt: null });
+    expect(selectCodexResetCredit(result.credits.filter(c => c.id === missing.id))).toBeNull();
+    expect((await post(result.account, missing.id)).status).toBe(409);
+    expect(calls("POST")).toHaveLength(0);
+  });
+
   it("retries a rejected list/consume after OAuth refresh on the exact same account and card", async () => {
     mocks.proxyAwareFetch
       .mockResolvedValueOnce(Response.json({ error: "invalid_token" }, { status: 401 }))

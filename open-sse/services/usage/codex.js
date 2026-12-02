@@ -213,7 +213,7 @@ export async function getCodexRateLimitResetCredits(accessToken, proxyOptions = 
   return {
     availableCount: Math.max(0, toFiniteNumber(data?.available_count ?? data?.availableCount, 0)),
     credits: credits.map((credit) => {
-      const expiry = credit?.expires_at ?? credit?.expiresAt ?? null;
+      const expiry = Object.hasOwn(credit ?? {}, "expires_at") ? credit.expires_at : credit?.expiresAt;
       return {
         id: typeof credit?.id === "string" ? credit.id : null,
         resetType: credit?.reset_type ?? null,
