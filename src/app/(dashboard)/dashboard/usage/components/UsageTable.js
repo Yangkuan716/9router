@@ -50,21 +50,13 @@ function ValueCells({ item, viewMode, isSummary = false }) {
       </>
     );
   }
+  const unknown = item.unknownCostRequests || 0;
+  const cost = item.totalCost ?? item.cost;
   return (
-    <>
-      <td className="px-6 py-3 text-right text-text-muted">
-        {isSummary && item.inputCost === undefined ? "—" : fmtCost(item.inputCost)}
-      </td>
-      <td className="px-6 py-3 text-right text-text-muted">
-        {item.cachedCost ? fmtCost(item.cachedCost) : "—"}
-      </td>
-      <td className="px-6 py-3 text-right text-text-muted">
-        {isSummary && item.outputCost === undefined ? "—" : fmtCost(item.outputCost)}
-      </td>
-      <td className="px-6 py-3 text-right font-medium text-warning">
-        {fmtCost(item.totalCost || item.cost)}
-      </td>
-    </>
+    <td className="px-6 py-3 text-right font-medium text-warning">
+      {unknown && unknown === item.requests ? "Unknown" : fmtCost(cost)}
+      {unknown > 0 && unknown < item.requests && <span className="ml-1 text-text-muted" title={`${unknown} requests have unknown cost`}>+ unknown</span>}
+    </td>
   );
 }
 
@@ -145,10 +137,7 @@ export default function UsageTable({
       ];
     }
     return [
-      { field: "promptTokens", label: "Input Cost" },
-      { field: "cachedCost", label: "Cached Cost" },
-      { field: "completionTokens", label: "Output Cost" },
-      { field: "cost", label: "Total Cost" },
+      { field: "cost", label: "API Estimate" },
     ];
   }, [viewMode]);
 

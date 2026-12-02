@@ -31,8 +31,8 @@ vi.mock("../../open-sse/utils/bypassHandler.js", () => ({
 }));
 
 vi.mock("../../open-sse/utils/streamHandler.js", () => ({
-  createStreamController: vi.fn(() => ({ signal: new AbortController().signal,
-    signal: undefined,
+  createStreamController: vi.fn(() => ({
+    signal: new AbortController().signal,
     handleComplete: vi.fn(),
     handleError: vi.fn(),
   })),
@@ -89,6 +89,7 @@ vi.mock("../../open-sse/translator/concerns/prefetch.js", () => ({
 }));
 
 vi.mock("../../open-sse/handlers/chatCore/requestDetail.js", () => ({
+  saveUsageStats: vi.fn(),
   buildRequestDetail: vi.fn((detail) => detail),
   extractRequestConfig: vi.fn((body, stream) => ({ body, stream })),
 }));

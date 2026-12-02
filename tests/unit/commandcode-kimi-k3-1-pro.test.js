@@ -28,14 +28,8 @@ describe("Command Code Kimi K3.1 Pro", () => {
     });
   });
 
-  it("prices at the Kimi K3 tier", () => {
-    expect(getPricingForModel("commandcode", KIMI_K31_PRO)).toEqual({
-      input: 3,
-      output: 15,
-      cached: 0.3,
-      reasoning: 15,
-      cache_creation: 3,
-    });
+  it("leaves cost unknown without a verified rate for this model", () => {
+    expect(getPricingForModel("commandcode", KIMI_K31_PRO)).toBeNull();
   });
 
   it("routes cmc/<model> to the commandcode wire without rewriting the id", () => {

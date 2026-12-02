@@ -30,6 +30,7 @@ vi.mock("../../open-sse/utils/stream.js", () => ({
 }));
 
 vi.mock("@/lib/usageDb.js", () => ({
+  saveRequestUsage: vi.fn(async () => {}),
   trackPendingRequest: vi.fn(),
   appendRequestLog: vi.fn(async () => {}),
   saveRequestDetail: vi.fn(async () => {}),

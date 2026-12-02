@@ -335,6 +335,7 @@ export default function RequestDetailsTab() {
       >
         {selectedDetail && (
           <div className="space-y-6">
+            <p className="text-sm text-text-muted">Request and response content is not retained. Statistics use upstream usage metadata independently.</p>
             <div className="grid min-w-0 grid-cols-1 gap-4 text-sm sm:grid-cols-2">
               <div>
                 <span className="text-text-muted">ID:</span>{" "}

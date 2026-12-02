@@ -317,6 +317,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
     const result = await handleChatCore({
       body: { ...body, model: `${provider}/${model}` },
       signal: request?.signal,
+      retries: excludeConnectionIds.size,
       modelInfo: { provider, model },
       credentials: refreshedCredentials,
       log,

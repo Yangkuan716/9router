@@ -10,8 +10,11 @@ export default function OverviewCards({ stats }) {
   return (
     <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5 sm:gap-4">
       <Card className="flex min-w-0 flex-col items-center text-center gap-1 px-3 py-3 sm:px-4">
-        <span className="text-text-muted text-xs uppercase font-semibold sm:text-sm">Total Requests</span>
+        <span className="text-text-muted text-xs uppercase font-semibold sm:text-sm">Upstream Attempts</span>
         <span className="w-full truncate text-lg font-bold xl:text-xl" title={fmt(stats.totalRequests)}>{fmt(stats.totalRequests)}</span>
+        {(stats.failedAttempts > 0 || stats.retryAttempts > 0 || stats.cancelledAttempts > 0) && (
+          <span className="text-[10px] text-text-muted">{fmt(stats.failedAttempts)} failed · {fmt(stats.retryAttempts)} retried · {fmt(stats.cancelledAttempts)} cancelled</span>
+        )}
       </Card>
       <Card className="flex min-w-0 flex-col items-center text-center gap-1 px-3 py-3 sm:px-4">
         <span className="text-text-muted text-xs uppercase font-semibold sm:text-sm">Total Input Tokens</span>
@@ -26,9 +29,11 @@ export default function OverviewCards({ stats }) {
         <span className="w-full truncate text-lg font-bold text-success xl:text-xl" title={fmt(stats.totalCompletionTokens)}>{fmt(stats.totalCompletionTokens)}</span>
       </Card>
       <Card className="flex min-w-0 flex-col items-center text-center gap-1 px-3 py-3 sm:px-4">
-        <span className="text-text-muted text-xs uppercase font-semibold sm:text-sm">Est. Cost</span>
-        <span className="w-full truncate text-lg font-bold text-warning xl:text-xl" title={`~${fmtCost(stats.totalCost)}`}>~{fmtCost(stats.totalCost)}</span>
-        <span className="text-[10px] text-text-muted">Estimated, not actual billing</span>
+        <span className="text-text-muted text-xs uppercase font-semibold sm:text-sm">API Estimate</span>
+        <span className="w-full truncate text-lg font-bold text-warning xl:text-xl">{stats.totalRequests && stats.totalUnknownCostRequests === stats.totalRequests ? "Unknown" : `~${fmtCost(stats.totalCost)}`}{stats.totalUnknownCostRequests > 0 && stats.totalUnknownCostRequests < stats.totalRequests ? " + unknown" : ""}</span>
+        <span className="text-[10px] text-text-muted">API-equivalent rates</span>
+        {stats.totalUnknownCostRequests > 0 && <span className="text-[10px] text-text-muted">{stats.totalUnknownCostRequests} requests have unknown cost</span>}
+        {stats.totalEstimatedTokenRequests > 0 && <span className="text-[10px] text-text-muted">{stats.totalEstimatedTokenRequests} requests use estimated tokens</span>}
       </Card>
     </div>
   );

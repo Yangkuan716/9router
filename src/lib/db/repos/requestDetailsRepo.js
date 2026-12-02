@@ -5,6 +5,8 @@ const DEFAULT_MAX_RECORDS = 200;
 const DEFAULT_BATCH_SIZE = 20;
 const DEFAULT_FLUSH_INTERVAL_MS = 5000;
 const DEFAULT_MAX_JSON_SIZE = 5 * 1024;
+const RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+const MAX_RECORDS = 2000;
 const CONFIG_CACHE_TTL_MS = 5000;
 
 let cachedConfig = null;
@@ -68,7 +70,7 @@ function sanitizeHeaders(headers) {
   return sanitized;
 }
 
-export const __test__ = { sanitizeHeaders };
+export const __test__ = { sanitizeHeaders, safeDetail };
 
 function generateDetailId(model) {
   const timestamp = new Date().toISOString();
@@ -77,12 +79,23 @@ function generateDetailId(model) {
   return `${timestamp}-${random}-${modelPart}`;
 }
 
-function truncateField(obj, maxSize) {
-  const str = JSON.stringify(obj || {});
-  if (str.length > maxSize) {
-    return { _truncated: true, _originalSize: str.length, _preview: str.substring(0, 200) };
-  }
-  return obj || {};
+function safeDetail(item) {
+  if (!item || !Object.keys(item).length) return {};
+  const numbers = (value, keys) => Object.fromEntries(keys
+    .filter((key) => Number.isFinite(value?.[key]) && value[key] >= 0)
+    .map((key) => [key, value[key]]));
+  return {
+    id: item.id, provider: item.provider, model: item.model, connectionId: item.connectionId,
+    timestamp: item.timestamp, status: item.status,
+    latency: numbers(item.latency, ["ttft", "total"]),
+    tokens: item.tokens ? { ...numbers(item.tokens, ["prompt_tokens", "input_tokens", "completion_tokens", "output_tokens", "cached_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "reasoning_tokens", "total_tokens"]),
+      ...(item.tokens?.estimated === true ? { estimated: true } : {}) } : undefined,
+    request: { redacted: true },
+    providerRequest: { redacted: true },
+    providerResponse: { redacted: true },
+    response: { redacted: true },
+    pxpipe: item.pxpipe ? { ...numbers(item.pxpipe, ["tokensBeforeEst", "tokensAfterEst", "savedPct", "imageCount", "durationMs"]), applied: item.pxpipe.applied === true } : undefined,
+  };
 }
 
 async function flushToDatabase() {
@@ -100,9 +113,8 @@ async function flushToDatabase() {
         for (const item of items) {
           if (!item.id) item.id = generateDetailId(item.model);
           if (!item.timestamp) item.timestamp = new Date().toISOString();
-          if (item.request?.headers) item.request.headers = sanitizeHeaders(item.request.headers);
 
-          const record = {
+          const record = safeDetail({
             id: item.id,
             provider: item.provider || null,
             model: item.model || null,
@@ -111,12 +123,12 @@ async function flushToDatabase() {
             status: item.status || null,
             latency: item.latency || {},
             tokens: item.tokens || {},
-            request: truncateField(item.request, config.maxJsonSize),
-            providerRequest: truncateField(item.providerRequest, config.maxJsonSize),
-            providerResponse: truncateField(item.providerResponse, config.maxJsonSize),
-            response: truncateField(item.response, config.maxJsonSize),
+            request: item.request,
+            providerRequest: item.providerRequest,
+            providerResponse: item.providerResponse,
+            response: item.response,
             pxpipe: item.pxpipe || undefined,
-          };
+          });
 
           db.run(
             `INSERT INTO requestDetails(id, timestamp, provider, model, connectionId, status, data) VALUES(?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET timestamp = excluded.timestamp, provider = excluded.provider, model = excluded.model, connectionId = excluded.connectionId, status = excluded.status, data = excluded.data`,
@@ -124,11 +136,13 @@ async function flushToDatabase() {
           );
         }
 
+        db.run(`DELETE FROM requestDetails WHERE timestamp < ?`, [new Date(Date.now() - RETENTION_MS).toISOString()]);
+        const maxRecords = Number.isFinite(config.maxRecords) && config.maxRecords > 0 ? Math.min(config.maxRecords, MAX_RECORDS) : DEFAULT_MAX_RECORDS;
         const cnt = db.get(`SELECT COUNT(*) as c FROM requestDetails`);
-        if (cnt && cnt.c > config.maxRecords) {
+        if (cnt && cnt.c > maxRecords) {
           db.run(
             `DELETE FROM requestDetails WHERE id IN (SELECT id FROM requestDetails ORDER BY timestamp ASC LIMIT ?)`,
-            [cnt.c - config.maxRecords]
+            [cnt.c - maxRecords]
           );
         }
       });
@@ -161,6 +175,7 @@ export async function saveRequestDetail(detail) {
 
 export async function getRequestDetails(filter = {}) {
   const db = await getAdapter();
+  db.run(`DELETE FROM requestDetails WHERE timestamp < ?`, [new Date(Date.now() - RETENTION_MS).toISOString()]);
   const conds = [];
   const params = [];
 
@@ -184,7 +199,7 @@ export async function getRequestDetails(filter = {}) {
     `SELECT data FROM requestDetails ${where} ORDER BY timestamp DESC LIMIT ? OFFSET ?`,
     [...params, pageSize, offset]
   );
-  const details = rows.map((r) => parseJson(r.data, {}));
+  const details = rows.map((r) => safeDetail(parseJson(r.data, {})));
 
   return {
     details,
@@ -200,8 +215,9 @@ export async function getDistinctProviders() {
 
 export async function getRequestDetailById(id) {
   const db = await getAdapter();
+  db.run(`DELETE FROM requestDetails WHERE timestamp < ?`, [new Date(Date.now() - RETENTION_MS).toISOString()]);
   const row = db.get(`SELECT data FROM requestDetails WHERE id = ?`, [id]);
-  return row ? parseJson(row.data, null) : null;
+  return row ? safeDetail(parseJson(row.data, {})) : null;
 }
 
 export async function flushRequestDetails() {

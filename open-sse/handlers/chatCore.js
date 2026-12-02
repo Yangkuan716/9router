@@ -15,7 +15,7 @@ import { handleBypassRequest } from "../utils/bypassHandler.js";
 import { trackPendingRequest, appendRequestLog, saveRequestDetail } from "@/lib/usageDb.js";
 import { getExecutor } from "../executors/index.js";
 import { supportsGrokCliReasoningEffort } from "../config/grokCli.js";
-import { buildRequestDetail, extractRequestConfig } from "./chatCore/requestDetail.js";
+import { buildRequestDetail, extractRequestConfig, saveUsageStats } from "./chatCore/requestDetail.js";
 import { handleForcedSSEToJson } from "./chatCore/sseToJsonHandler.js";
 import { handleNonStreamingResponse } from "./chatCore/nonStreamingHandler.js";
 import { handleStreamingResponse, buildOnStreamComplete } from "./chatCore/streamingHandler.js";
@@ -62,7 +62,7 @@ export function stripContinuityFields(body) {
   return body;
 }
 
-export async function handleChatCore({ body, modelInfo, credentials, log, onCredentialsRefreshed, onRequestSuccess, onDisconnect, clientRawRequest, connectionId, userAgent, apiKey, ccFilterNaming, rtkEnabled, headroomEnabled, headroomUrl, headroomCompressUserMessages, headroomTimeoutMs, cavemanEnabled, cavemanLevel, ponytailEnabled, ponytailLevel, customPromptEnabled, customPrompt, reaAllowEnabled, pxpipeEnabled, pxpipeMinChars, pxpipeTimeoutMs, pxpipeTransform, onPxpipeEvent, sourceFormatOverride, providerThinking, providerOverrides, signal }) {
+export async function handleChatCore({ body, modelInfo, credentials, log, onCredentialsRefreshed, onRequestSuccess, onDisconnect, clientRawRequest, connectionId, userAgent, apiKey, ccFilterNaming, rtkEnabled, headroomEnabled, headroomUrl, headroomCompressUserMessages, headroomTimeoutMs, cavemanEnabled, cavemanLevel, ponytailEnabled, ponytailLevel, customPromptEnabled, customPrompt, reaAllowEnabled, pxpipeEnabled, pxpipeMinChars, pxpipeTimeoutMs, pxpipeTransform, onPxpipeEvent, sourceFormatOverride, providerThinking, providerOverrides, signal, retries = 0 }) {
   const { provider, model } = modelInfo;
   const requestStartTime = Date.now();
   // Stable per-session color so all lines of one CLI conversation share a tag
@@ -351,12 +351,26 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   const msgCount = translatedBody.messages?.length || translatedBody.input?.length || translatedBody.contents?.length || translatedBody.request?.contents?.length || 0;
   log?.debug?.("REQUEST", `${provider.toUpperCase()} | ${model} | ${msgCount} msgs`);
 
+  const attemptId = crypto.randomUUID();
+  const recordUsage = (tokens, status = "ok", latency = { total: Date.now() - requestStartTime }) => {
+    if (usageRecorded) return;
+    usageRecorded = true;
+    saveUsageStats({ provider, model, tokens, status, latency, retries, attemptId,
+      connectionId, apiKey, endpoint: clientRawRequest?.endpoint, silent: true });
+  };
+  let usageRecorded = false;
+  let streamingResponse = false;
+
   const streamController = createStreamController({
     onDisconnect: (reason) => {
       trackPendingRequest(model, provider, connectionId, false);
+      if (streamingResponse) recordUsage(null, "cancelled");
       if (onDisconnect) onDisconnect(reason);
     },
-    onError: () => trackPendingRequest(model, provider, connectionId, false),
+    onError: () => {
+      trackPendingRequest(model, provider, connectionId, false, true);
+      if (streamingResponse) recordUsage(null, signal?.aborted ? "cancelled" : "stream_error");
+    },
     log, provider, model, reqTag, signal
   });
 
@@ -441,7 +455,9 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
       status: "error"
     })).catch(() => { });
 
-    if (streamController.signal.aborted || error.name === "AbortError") {
+    const cancelled = signal?.aborted === true;
+    recordUsage(null, cancelled ? "cancelled" : "failed_502");
+    if (cancelled) {
       streamController.handleError(error);
       return createErrorResult(499, "Request aborted");
     }
@@ -474,6 +490,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
           try { await onCredentialsRefreshed(newCredentials); } catch (e) { log?.warn?.("TOKEN", `onCredentialsRefreshed failed: ${e.message}`); }
         }
         try {
+          retries++;
           const retryResult = await executor.execute({
             model,
             body: translatedBody,
@@ -493,7 +510,8 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
           providerResponseFormat = retryResult.responseFormat || targetFormat;
         } catch (error) {
           trackPendingRequest(model, provider, connectionId, false, true);
-          const aborted = streamController.signal.aborted || error.name === "AbortError";
+          const aborted = signal?.aborted === true;
+          recordUsage(null, aborted ? "cancelled" : "failed_502");
           return createErrorResult(aborted ? 499 : HTTP_STATUS.BAD_GATEWAY,
             aborted ? "Request aborted" : formatProviderError(error, provider, model, HTTP_STATUS.BAD_GATEWAY));
         }
@@ -509,6 +527,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   if (!providerResponse.ok) {
     trackPendingRequest(model, provider, connectionId, false, true);
     const { statusCode, message, resetsAtMs, codexQuota } = await parseUpstreamError(providerResponse, executor);
+    recordUsage(null, `failed_${statusCode}`);
     appendRequestLog({ model, provider, connectionId, status: `FAILED ${statusCode}` }).catch(() => { });
     saveRequestDetail(buildRequestDetail({
       provider, model, connectionId,
@@ -533,7 +552,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
     return failure;
   }
 
-  const sharedCtx = { provider, model, body, stream, translatedBody, finalBody, requestStartTime, connectionId, apiKey, clientRawRequest, onRequestSuccess, pxpipe: pxpipeSummary, reqTag, log };
+  const sharedCtx = { provider, model, body, stream, translatedBody, finalBody, requestStartTime, connectionId, apiKey, clientRawRequest, onRequestSuccess, recordUsage, pxpipe: pxpipeSummary, reqTag, log };
   const appendLog = (extra) => appendRequestLog({ model, provider, connectionId, ...extra }).catch(() => { });
   const trackDone = () => trackPendingRequest(model, provider, connectionId, false);
 
@@ -543,17 +562,23 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   // this path — handleForcedSSEToJson returns null when the body is not SSE.
   if (!clientRequestedStreaming && (providerRequiresStreaming || providerResponseFormat === FORMATS.OPENAI_RESPONSES)) {
     const result = await handleForcedSSEToJson({ ...sharedCtx, providerResponse, sourceFormat, targetFormat: providerResponseFormat, customToolNames, namespaceToolMap, toolNameMap, trackDone, appendLog });
-    if (result) { streamController.handleComplete(); return result; }
+    if (result) {
+      if (!result.success) recordUsage(null, signal?.aborted ? "cancelled" : `failed_${result.response.status}`);
+      streamController.handleComplete();
+      return result;
+    }
   }
 
   // True non-streaming response
   if (!stream) {
     const result = await handleNonStreamingResponse({ ...sharedCtx, providerResponse, sourceFormat, targetFormat: providerResponseFormat, reqLogger, toolNameMap, customToolNames, namespaceToolMap, trackDone, appendLog });
+    if (!result.success) recordUsage(null, signal?.aborted ? "cancelled" : `failed_${result.response.status}`);
     streamController.handleComplete();
     return result;
   }
 
   // Streaming response
+  streamingResponse = true;
   const { onStreamComplete, streamDetailId } = buildOnStreamComplete({ ...sharedCtx });
   return handleStreamingResponse({ ...sharedCtx, providerResponse, sourceFormat, targetFormat: providerResponseFormat, userAgent, reqLogger, toolNameMap, customToolNames, namespaceToolMap, streamController, onStreamComplete, streamDetailId, credentials });
 }

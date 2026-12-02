@@ -545,7 +545,7 @@ a third party under a provider named "Self-hosted".
 | 👥 **Multi-Account Support**                                                      | Multiple accounts per provider                                                           | Load balancing + redundancy                       |
 | 🔄 **Auto Token Refresh**                                                         | OAuth tokens refresh automatically                                                       | No manual re-login needed                         |
 | 🎨 **Custom Combos**                                                              | Create unlimited model combinations                                                      | Tailor fallback to your needs                     |
-| 📝 **Request Logging**                                                            | Debug mode with full request/response logs                                               | Troubleshoot issues easily                        |
+| 📝 **Request Logging**                                                            | Metadata-only request diagnostics                                               | Troubleshoot issues easily                        |
 | 💾 **Cloud Sync**                                                                 | Sync config across devices                                                               | Same setup everywhere                             |
 | 📊 **Usage Analytics**                                                            | Track tokens, cost, trends over time                                                     | Optimize spending                                 |
 | 🌐 **Deploy Anywhere**                                                            | Localhost, VPS, Docker, Cloudflare Workers                                               | Flexible deployment options                       |
@@ -663,10 +663,9 @@ Seamless translation between formats:
 
 ### 📝 Request Logging
 
-- Enable debug mode for full request/response logs
-- Track API calls, headers, and payloads
-- Troubleshoot integration issues
-- Export logs for analysis
+- Request details retain status, latency, and token counts; request and response content is not stored.
+- `ENABLE_REQUEST_LOGS=true` writes metadata-only stage diagnostics under `logs/`. New diagnostic sessions are limited to 200 and seven days, pruned when a new session starts.
+- Request-detail records are limited to 2,000 and seven days; expired records are removed on write or read. Existing legacy files in `logs/` are not automatically removed.
 
 ### 💾 Cloud Sync
 
@@ -698,8 +697,8 @@ Seamless translation between formats:
 > **Example:** If your dashboard shows "$290 total cost" while using Kiro free models, this represents
 > what you would have paid using paid APIs directly. Your actual cost = **$0** (Kiro free tier: ~50 credits/mo).
 >
-> Think of it as a "savings tracker" showing how much you're saving by using free models or
-> routing through 9Router!
+> Estimates use token counts and available API rates, not the amount charged for a subscription or quota.
+> Unknown rates or missing usage are shown as unknown and excluded from known totals. Estimated token counts are identified separately. Historical totals are not recalculated.
 
 ### 🌐 Deploy Anywhere
 
@@ -1338,7 +1337,7 @@ docker pull decolua/9router:latest   # update to latest
 | `NEXT_PUBLIC_CLOUD_URL`                              | `https://9router.com`                    | Backward-compatible/public cloud URL (prefer `CLOUD_URL` for server runtime)        |
 | `API_KEY_SECRET`                                     | `endpoint-proxy-api-key-secret`          | HMAC secret for generated API keys                                                  |
 | `MACHINE_ID_SALT`                                    | `endpoint-proxy-salt`                    | Salt for stable machine ID hashing                                                  |
-| `ENABLE_REQUEST_LOGS`                                | `false`                                  | Enables request/response logs under `logs/`                                         |
+| `ENABLE_REQUEST_LOGS`                                | `false`                                  | Enables metadata-only diagnostics under `logs/`                                         |
 | `AUTH_COOKIE_SECURE`                                 | `false`                                  | Force `Secure` auth cookie (set `true` behind HTTPS reverse proxy)                  |
 | `REQUIRE_API_KEY`                                    | `false`                                  | Enforce Bearer API key on `/v1/*` routes (recommended for internet-exposed deploys) |
 | `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY` | empty                                    | Optional outbound proxy for upstream provider calls                                 |

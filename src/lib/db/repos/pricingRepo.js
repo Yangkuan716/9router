@@ -48,12 +48,12 @@ export async function getPricing() {
   return merged;
 }
 
-export async function getPricingForModel(provider, model) {
+export async function getPricingForModel(provider, model, at) {
   if (!model) return null;
   const userPricing = await getUserPricing();
   if (provider && userPricing[provider]?.[model]) return userPricing[provider][model];
   const { getPricingForModel: resolveConst } = await import("open-sse/providers/pricing.js");
-  return resolveConst(provider, model);
+  return resolveConst(provider, model, at);
 }
 
 // Atomic merge inside transaction (per-provider read-modify-write)
