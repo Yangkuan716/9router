@@ -41,6 +41,7 @@ export const PROVIDER_ALIASES = {
 
 let state = { running: false, lastSync: null, lastError: null, lastResult: null, etag: null, fileVersion: null };
 let timer = null;
+let scheduling = false;
 
 export function getSyncState() {
   return { ...state, file: CATALOG_FILE, url: CATALOG_URL, intervalMs: SYNC_INTERVAL_MS };
@@ -254,16 +255,23 @@ function restoreEtag() {
 
 // Schedule the recurring sync. Disable entirely with MODEL_CATALOG_SYNC=off.
 export function startModelCatalogSync() {
-  if (timer) return;
+  if (scheduling) return;
   if (String(process.env.MODEL_CATALOG_SYNC || "").toLowerCase() === "off") return;
+  scheduling = true;
   restoreEtag();
 
   const schedule = (delay) => {
     timer = setTimeout(async () => {
       const result = await syncModelCatalog();
-      schedule(result ? SYNC_INTERVAL_MS : RETRY_DELAY_MS);
+      if (scheduling) schedule(result ? SYNC_INTERVAL_MS : RETRY_DELAY_MS);
     }, delay);
     timer.unref?.();
   };
   schedule(STARTUP_DELAY_MS);
+}
+
+export function stopModelCatalogSync() {
+  scheduling = false;
+  if (timer) clearTimeout(timer);
+  timer = null;
 }

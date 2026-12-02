@@ -16,6 +16,7 @@ import {
 import { getMitmStatus, startMitm, loadEncryptedPassword, initDbHooks, restoreToolDNS, removeAllDNSEntriesSync } from "@/mitm/manager";
 import { syncToJson as syncMitmAliasCache } from "@/lib/mitmAliasCache";
 import { killAllBridges } from "@/lib/mcp/stdioSseBridge";
+import { stopModelCatalogSync } from "@/lib/modelCatalog/sync.js";
 
 // Inject correct paths and DB hooks into manager.js (CJS) from ESM context
 (function bootstrapMitm() {
@@ -39,6 +40,9 @@ const STARTUP_DEFER_MS = 3000;
 // Survive Next.js hot reload
 const g = global.__appSingleton ??= {
   signalHandlersRegistered: false,
+  started: false,
+  stopped: false,
+  startupTimer: null,
   watchdogInterval: null,
   networkMonitorInterval: null,
   lastNetworkFingerprint: null,
@@ -50,15 +54,13 @@ const g = global.__appSingleton ??= {
 };
 
 export async function initializeApp() {
+  if (g.started) return;
+  g.started = true;
+  g.stopped = false;
   try {
-    // Register cleanup + exit-respawn callback immediately so signals and
-    // unexpected cloudflared exits are handled even during the deferred window.
     if (!g.signalHandlersRegistered) {
       const cleanup = () => {
-        try { removeAllDNSEntriesSync(); } catch { /* best effort */ }
-        try { killAllBridges(); } catch { /* best effort */ }
-        killCloudflared();
-        process.exit();
+        stopApp().finally(() => process.exit());
       };
       process.on("SIGINT", cleanup);
       process.on("SIGTERM", cleanup);
@@ -67,21 +69,47 @@ export async function initializeApp() {
     }
 
     setTunnelUnexpectedExitCallback(() => {
-      safeRestartTunnel("unexpected-exit").catch(() => {});
+      if (!g.stopped) safeRestartTunnel("unexpected-exit").catch(() => {});
     });
 
-    // Defer the heavy work — nothing here blocks incoming requests.
-    setTimeout(() => {
-      runHeavyStartup().catch((e) => console.error("[InitApp] deferred startup failed:", e.message));
+    g.startupTimer = setTimeout(() => {
+      g.startupTimer = null;
+      runHeavyStartup().then(() => {
+        if (!g.stopped) console.log("[InitApp] background services started");
+      }).catch((e) => console.error("[InitApp] deferred startup failed:", e));
     }, STARTUP_DEFER_MS);
   } catch (error) {
-    console.error("[InitApp] Error:", error);
+    g.started = false;
+    throw error;
   }
+}
+
+export async function stopApp() {
+  g.stopped = true;
+  if (g.startupTimer) clearTimeout(g.startupTimer);
+  g.startupTimer = null;
+  stopWatchdog();
+  stopNetworkMonitor();
+  stopModelCatalogSync();
+  setTunnelUnexpectedExitCallback(null);
+  const results = await Promise.allSettled([
+    import("@/shared/services/quotaAutoPing").then(({ stopQuotaAutoPing }) => stopQuotaAutoPing()),
+    import("@/sse/services/backgroundTokenRefresh.js").then(({ stopBackgroundTokenRefresh }) => stopBackgroundTokenRefresh()),
+  ]);
+  for (const result of results) {
+    if (result.status === "rejected") console.error("[InitApp] scheduler stop failed:", result.reason);
+  }
+  try { removeAllDNSEntriesSync(); } catch { /* best effort */ }
+  try { killAllBridges(); } catch { /* best effort */ }
+  killCloudflared();
+  g.started = false;
 }
 
 async function runHeavyStartup() {
   await cleanupProviderConnections();
+  if (g.stopped) return;
   const settings = await getSettings();
+  if (g.stopped) return;
 
   // Auto-resume tunnel (once per process)
   if (settings.tunnelEnabled && !g.tunnelAutoResumed) {
@@ -108,16 +136,21 @@ async function runHeavyStartup() {
   configureTunnelMonitoring(settings);
 
   if (hasQuotaAutoPingEnabled(settings)) {
-    import("@/shared/services/quotaAutoPing")
-      .then(({ startQuotaAutoPing }) => startQuotaAutoPing())
-      .catch((e) => console.log("[AutoPing] scheduler start failed:", e.message));
+    try {
+      const { startQuotaAutoPing } = await import("@/shared/services/quotaAutoPing");
+      if (!g.stopped) startQuotaAutoPing();
+    } catch (error) {
+      console.error("[AutoPing] scheduler start failed:", error);
+    }
   }
 
-  // Proactive OAuth token refresh (e.g. grok-cli ~6h TTL). Module is idempotent
-  // and also started from custom-server.js when that entry is used.
-  import("@/sse/services/backgroundTokenRefresh.js")
-    .then(({ startBackgroundTokenRefresh }) => startBackgroundTokenRefresh())
-    .catch((e) => console.log("[BackgroundTokenRefresh] scheduler start failed:", e.message));
+  // Proactive OAuth token refresh runs for API-only servers as well.
+  try {
+    const { startBackgroundTokenRefresh } = await import("@/sse/services/backgroundTokenRefresh.js");
+    if (!g.stopped) startBackgroundTokenRefresh();
+  } catch (error) {
+    console.error("[BackgroundTokenRefresh] scheduler start failed:", error);
+  }
 }
 
 // Cheap local check: keeps the scheduler module (and its provider graph) unloaded

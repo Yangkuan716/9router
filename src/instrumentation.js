@@ -1,5 +1,6 @@
 export async function register() {
-  if (process.env.NEXT_RUNTIME === "nodejs") {
+  const phase = process.env.NEXT_PHASE;
+  if (process.env.NEXT_RUNTIME === "nodejs" && !["phase-production-build", "phase-export", "phase-static"].includes(phase)) {
     const { initConsoleLogCapture } = await import("@/lib/consoleLogBuffer");
     initConsoleLogCapture();
 
@@ -10,5 +11,8 @@ export async function register() {
 
     const { startModelCatalogSync } = await import("@/lib/modelCatalog/sync.js");
     startModelCatalogSync();
+
+    const { bootstrapApp } = await import("@/shared/services/bootstrap.js");
+    await bootstrapApp();
   }
 }
