@@ -292,12 +292,23 @@ function createDefaultDeps() {
 }
 
 export async function runQuotaAutoPingTick(deps = createDefaultDeps(), state = g) {
-  if (state.running) return;
+  if (state.running || state.stopping) return;
   state.running = true;
+  state.tickPromise = runTick(deps, state);
+  try {
+    await state.tickPromise;
+  } finally {
+    state.tickPromise = null;
+    state.running = false;
+  }
+}
+
+async function runTick(deps, state) {
   try {
     const settings = await deps.getSettings();
 
     for (const [provider, providerConfig] of Object.entries(C.providers)) {
+      if (state.stopping) break;
       const handler = providerHandlers[provider];
       if (!handler) continue;
 
@@ -313,6 +324,7 @@ export async function runQuotaAutoPingTick(deps = createDefaultDeps(), state = g
         && (enabledMap[conn.id] === true || normalizePingSchedule(scheduleMap[conn.id]) !== null)
       ));
       for (const conn of targets) {
+        if (state.stopping) break;
         try {
           const schedule = getConnectionSchedule(settings, providerConfig, conn.id);
           const reactive = enabledMap[conn.id] === true;
@@ -325,13 +337,12 @@ export async function runQuotaAutoPingTick(deps = createDefaultDeps(), state = g
     }
   } catch (e) {
     console.warn("[AutoPing] tick error:", e.message);
-  } finally {
-    state.running = false;
   }
 }
 
 export function startQuotaAutoPing() {
   if (g.interval) return;
+  g.stopping = false;
   console.log("[AutoPing] scheduler started");
   runQuotaAutoPingTick().catch(() => {});
   g.interval = setInterval(() => { runQuotaAutoPingTick().catch(() => {}); }, C.tickIntervalMs);
@@ -339,10 +350,13 @@ export function startQuotaAutoPing() {
 }
 
 export function stopQuotaAutoPing() {
-  if (!g.interval) return;
-  clearInterval(g.interval);
-  g.interval = null;
-  console.log("[AutoPing] scheduler stopped");
+  g.stopping = true;
+  if (g.interval) {
+    clearInterval(g.interval);
+    g.interval = null;
+    console.log("[AutoPing] scheduler stopped");
+  }
+  return g.tickPromise;
 }
 
 // An opted-in account or a single enabled schedule is enough to need the scheduler.

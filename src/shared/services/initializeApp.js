@@ -105,6 +105,8 @@ export async function stopApp() {
   try { removeAllDNSEntriesSync(); } catch { /* best effort */ }
   try { killAllBridges(); } catch { /* best effort */ }
   killCloudflared();
+  const { drainCodexQuotaProbes } = await import("@/sse/services/codexQuota.js");
+  await drainCodexQuotaProbes();
   const { flushRequestDetails } = await import("@/lib/db/repos/requestDetailsRepo.js");
   await flushRequestDetails();
   const { closeDatabase } = await import("@/lib/db/driver.js");

@@ -8,10 +8,11 @@ import { checkAndRefreshToken } from "./tokenRefresh.js";
 import * as log from "../utils/logger.js";
 
 const PROOF_PREFIX = "codexQuotaLock:";
-const PROBE_INTERVAL_MS = 30_000;
+export const CODEX_QUOTA_RECHECK_INTERVAL_MS = 30_000;
 const PROBE_TIMEOUT_MS = 3_000;
-const probes = new Map();
-const nextProbeAt = new Map();
+const { probes, nextProbeAt } = globalThis.__9routerCodexQuotaState ??= {
+  probes: new Map(), nextProbeAt: new Map(),
+};
 
 function accountOf(connection) {
   return getCodexAccountId(codexAccountData(connection));
@@ -74,7 +75,7 @@ async function query(connection, accountId, signal) {
   const proxy = await resolveConnectionProxyConfig(latest.providerSpecificData);
   let credentials = latest;
   const refresh = async (force = false) => {
-    if (credentials.authType === "oauth" && credentials.refreshToken) {
+    if (!signal.aborted && credentials.authType === "oauth" && credentials.refreshToken) {
       credentials = await checkAndRefreshToken("codex", credentials, { force });
     }
   };
@@ -95,27 +96,36 @@ async function query(connection, accountId, signal) {
 
 async function getObservation(connection, accountId, afterReset) {
   const inFlight = probes.get(accountId);
-  if (inFlight && !afterReset) return inFlight;
-  if (inFlight) await inFlight;
+  if (inFlight && !afterReset) return inFlight.result;
+  if (inFlight) await inFlight.result;
   const replacement = probes.get(accountId);
-  if (replacement) return replacement;
+  // A timed-out observation may still own an OAuth rotation. Do not start
+  // another operation until the old one has actually settled.
+  if (replacement) return replacement === inFlight ? null : replacement.result;
   if (!afterReset && (nextProbeAt.get(accountId) ?? 0) > Date.now()) return null;
 
   const startedAt = Date.now();
   const signal = AbortSignal.timeout(PROBE_TIMEOUT_MS);
-  nextProbeAt.set(accountId, startedAt + PROBE_INTERVAL_MS);
+  nextProbeAt.set(accountId, startedAt + CODEX_QUOTA_RECHECK_INTERVAL_MS);
   const timeout = new Promise(resolve => signal.addEventListener("abort", () => resolve(null), { once: true }));
   const operation = query(connection, accountId, signal).catch(error => {
     log.debug("CODEX_QUOTA", `Quota check failed: ${error.name}`);
     return null;
   });
-  const probe = Promise.race([operation, timeout]).then(quota => ({ quota, startedAt }));
+  const probe = {
+    operation,
+    result: Promise.race([operation, timeout]).then(quota => ({ quota, startedAt })),
+  };
   probes.set(accountId, probe);
-  try {
-    return await probe;
-  } finally {
+  operation.then(() => {
     if (probes.get(accountId) === probe) probes.delete(accountId);
-  }
+  });
+  return probe.result;
+}
+
+// The request-facing timeout does not cancel credential persistence.
+export async function drainCodexQuotaProbes() {
+  await Promise.allSettled([...probes.values()].map(probe => probe.operation));
 }
 
 export async function recheckCodexQuota(connection, { afterReset = false } = {}) {

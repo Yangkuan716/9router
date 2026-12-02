@@ -96,18 +96,21 @@ if (require.main === module) {
   const shutdown = async () => {
     if (stopping) return;
     stopping = true;
+    let timedOut = false;
+    // Limit HTTP draining, but never force-exit during background credential
+    // persistence. stopApp waits for active OAuth work before closing SQLite.
     const deadline = setTimeout(() => {
+      timedOut = true;
       appServer?.closeAllConnections();
-      console.error("[Shutdown] Graceful stop timed out");
-      process.exit(1);
+      console.error("[Shutdown] HTTP drain timed out; finishing background cleanup");
     }, 15_000);
     try {
       if (appServer?.listening) {
         await new Promise((resolve, reject) => appServer.close(error => error ? reject(error) : resolve()));
       }
-      await global.__9routerStopApp?.();
       clearTimeout(deadline);
-      process.exit(0);
+      await global.__9routerStopApp?.();
+      process.exit(timedOut ? 1 : 0);
     } catch (error) {
       console.error("[Shutdown] Failed:", error);
       process.exit(1);

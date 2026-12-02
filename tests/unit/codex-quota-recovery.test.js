@@ -12,7 +12,7 @@ vi.mock("@/lib/localDb", () => ({
 
 import { getProviderCredentials, markAccountUnavailable } from "../../src/sse/services/auth.js";
 import { getCodexQuotaAvailability } from "../../open-sse/services/usage/codex.js";
-import { recheckCodexQuota } from "../../src/sse/services/codexQuota.js";
+import { drainCodexQuotaProbes, recheckCodexQuota } from "../../src/sse/services/codexQuota.js";
 import { CodexExecutor } from "../../open-sse/executors/codex.js";
 import { parseUpstreamError } from "../../open-sse/utils/error.js";
 
@@ -94,6 +94,26 @@ describe("Codex quota recovery", () => {
     expect(connection["modelLock_another-model"]).toBeTruthy();
   });
 
+  it("offers a bounded quota recheck without shortening the persisted lock", async () => {
+    await useQuota();
+    const expiry = connection[lock];
+    await advance();
+    mocks.fetch.mockImplementation(async () => Response.json({
+      account_id: accountId, rate_limit: { ...ordinary, limit_reached: true },
+    }));
+    const unavailable = await getProviderCredentials("codex", null, model);
+    expect(unavailable.allRateLimited).toBe(true);
+    expect(Date.parse(unavailable.retryAfter) - Date.now()).toBeLessThanOrEqual(30_000);
+    expect(Date.parse(unavailable.retryAfter)).toBeGreaterThan(Date.now());
+    expect(unavailable.retryAfterHuman).toContain("recheck");
+    expect(connection[lock]).toBe(expiry);
+    await getProviderCredentials("codex", null, model);
+    expect(mocks.fetch).toHaveBeenCalledTimes(1);
+    // Unproved legacy locks do not get the optimistic recheck hint.
+    connection[proof] = null;
+    expect((await getProviderCredentials("codex", null, model)).retryAfter).toBe(expiry);
+  });
+
   it("keeps a newer authentication lock when an in-flight quota probe succeeds", async () => {
     await useQuota();
     await advance();
@@ -123,6 +143,41 @@ describe("Codex quota recovery", () => {
     mocks.fetch.mockResolvedValueOnce(Response.json({ account_id: "different", rate_limit: ordinary }));
     await expect(getCodexQuotaAvailability("test", null, connection.providerSpecificData)).resolves.toBeNull();
     expect(mocks.fetch.mock.calls[0][1].headers["ChatGPT-Account-ID"]).toBe(accountId);
+  });
+
+  it("keeps a timed-out probe owned until credential persistence finishes", async () => {
+    await useQuota();
+    await advance();
+    const controller = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(controller.signal);
+    let entered;
+    let release;
+    const ready = new Promise(resolve => { entered = resolve; });
+    mocks.refresh.mockImplementationOnce(async (_provider, creds) => {
+      entered();
+      await new Promise(resolve => { release = resolve; });
+      return creds;
+    });
+    try {
+      const probe = recheckCodexQuota(connection);
+      await ready;
+      controller.abort();
+      expect(await probe).toBe(false);
+      expect(await recheckCodexQuota(connection, { afterReset: true })).toBe(false);
+      expect(mocks.refresh).toHaveBeenCalledTimes(1);
+      let drained = false;
+      const stopping = drainCodexQuotaProbes().then(() => { drained = true; });
+      await Promise.resolve();
+      expect(drained).toBe(false);
+      release();
+      await stopping;
+      expect(drained).toBe(true);
+      expect(mocks.fetch).not.toHaveBeenCalled();
+      expect(connection[lock]).toBeTruthy();
+    } finally {
+      timeout.mockRestore();
+      release?.();
+    }
   });
 
   it("only retries a quota 401 via the existing shared refresh and ignores a later network failure", async () => {

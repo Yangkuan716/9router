@@ -4,7 +4,7 @@ import { formatRetryAfter, checkFallbackError, isModelLockActive, buildModelLock
 import { MAX_RATE_LIMIT_COOLDOWN_MS } from "open-sse/config/errorConfig.js";
 import { resolveProviderId, FREE_PROVIDERS } from "@/shared/constants/providers.js";
 import { getAntigravityQuotaCache, getAntigravityModelQuota } from "./antigravityQuota.js";
-import { codexQuotaLockPatch, hasCodexQuotaProof, recheckCodexQuotaCandidates } from "./codexQuota.js";
+import { CODEX_QUOTA_RECHECK_INTERVAL_MS, codexQuotaLockPatch, hasCodexQuotaProof, recheckCodexQuotaCandidates } from "./codexQuota.js";
 import * as log from "../utils/logger.js";
 
 // Mutex to prevent race conditions during account selection
@@ -144,13 +144,19 @@ async function selectProviderCredentials(provider, excludeConnectionIds, model, 
       if (earliest) {
         const earliestConn = lockedConns[0];
         log.warn("AUTH", `${provider} | all ${connections.length} accounts locked for ${model || "all"} (${formatRetryAfter(earliest)}) | lastError=${earliestConn?.lastError?.slice(0, 50)}`);
+        const quotaCandidates = providerId === "codex"
+          ? lockedConns.filter(c => canUseConnection(c) && hasCodexQuotaProof(c, model))
+          : [];
+        const retryAt = quotaCandidates.length
+          ? new Date(Math.min(Date.parse(earliest), Date.now() + CODEX_QUOTA_RECHECK_INTERVAL_MS)).toISOString()
+          : earliest;
         return {
-          ...(providerId === "codex" && {
-            quotaCandidates: lockedConns.filter(c => canUseConnection(c) && hasCodexQuotaProof(c, model)),
-          }),
+          ...(providerId === "codex" && { quotaCandidates }),
           allRateLimited: true,
-          retryAfter: earliest,
-          retryAfterHuman: formatRetryAfter(earliest),
+          retryAfter: retryAt,
+          retryAfterHuman: retryAt === earliest
+            ? formatRetryAfter(earliest)
+            : formatRetryAfter(retryAt).replace("reset after", "recheck after"),
           lastError: earliestConn?.lastError || null,
           lastErrorCode: earliestConn?.errorCode || null
         };

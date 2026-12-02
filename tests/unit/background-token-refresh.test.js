@@ -155,6 +155,30 @@ describe("runBackgroundTokenRefreshTick", () => {
     expect(refreshConnection).not.toHaveBeenCalled();
   });
 
+  it("waits for the active OAuth write and does not begin the next refresh during stop", async () => {
+    const mod = await import("../../src/sse/services/backgroundTokenRefresh.js");
+    let release;
+    let entered;
+    const ready = new Promise(resolve => { entered = resolve; });
+    const refreshConnection = vi.fn(async () => {
+      entered();
+      await new Promise(resolve => { release = resolve; });
+    });
+    const tick = mod.runBackgroundTokenRefreshTick({
+      loadConnections: async () => [conn(), conn({ id: "c2" })],
+      refreshConnection,
+    });
+    await ready;
+    let drained = false;
+    const stopping = Promise.resolve(mod.stopBackgroundTokenRefresh()).then(() => { drained = true; });
+    await Promise.resolve();
+    expect(drained).toBe(false);
+    release();
+    await Promise.all([tick, stopping]);
+    expect(drained).toBe(true);
+    expect(refreshConnection).toHaveBeenCalledTimes(1);
+  });
+
   it("swallows top-level load errors", async () => {
     const refreshConnection = vi.fn();
     const loadConnections = vi.fn(async () => {

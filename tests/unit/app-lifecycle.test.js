@@ -5,7 +5,7 @@ const mocks = vi.hoisted(() => ({
   getSettings: vi.fn(async () => ({})),
   startQuotaAutoPing: vi.fn(), stopQuotaAutoPing: vi.fn(),
   startBackgroundTokenRefresh: vi.fn(), stopBackgroundTokenRefresh: vi.fn(),
-  stopModelCatalogSync: vi.fn(), killCloudflared: vi.fn(), killAllBridges: vi.fn(),
+  drainCodexQuotaProbes: vi.fn(), stopModelCatalogSync: vi.fn(), killCloudflared: vi.fn(), killAllBridges: vi.fn(),
   setTunnelUnexpectedExitCallback: vi.fn(),
 }));
 vi.mock("@/lib/localDb", () => ({ ...mocks, updateSettings: vi.fn(), getApiKeys: vi.fn() }));
@@ -23,6 +23,7 @@ vi.mock("@/lib/mitmAliasCache", () => ({ syncToJson: vi.fn() }));
 vi.mock("@/lib/mcp/stdioSseBridge", () => ({ killAllBridges: mocks.killAllBridges }));
 vi.mock("@/lib/modelCatalog/sync.js", () => ({ stopModelCatalogSync: mocks.stopModelCatalogSync }));
 vi.mock("@/shared/services/quotaAutoPing", () => ({ startQuotaAutoPing: mocks.startQuotaAutoPing, stopQuotaAutoPing: mocks.stopQuotaAutoPing }));
+vi.mock("@/sse/services/codexQuota.js", () => ({ drainCodexQuotaProbes: mocks.drainCodexQuotaProbes }));
 vi.mock("@/sse/services/backgroundTokenRefresh.js", () => ({ startBackgroundTokenRefresh: mocks.startBackgroundTokenRefresh, stopBackgroundTokenRefresh: mocks.stopBackgroundTokenRefresh }));
 
 describe("application lifecycle", () => {
@@ -52,6 +53,7 @@ describe("application lifecycle", () => {
     expect(mocks.stopQuotaAutoPing).toHaveBeenCalledTimes(1);
     expect(mocks.stopBackgroundTokenRefresh).toHaveBeenCalledTimes(1);
     expect(mocks.stopModelCatalogSync).toHaveBeenCalledTimes(1);
+    expect(mocks.drainCodexQuotaProbes).toHaveBeenCalledTimes(1);
     expect(mocks.killCloudflared).toHaveBeenCalledTimes(1);
   });
 

@@ -2,6 +2,7 @@
 // Fail-open everywhere: tick errors and per-connection failures never kill the interval.
 
 import * as log from "../utils/logger.js";
+import { setTimeout as delay } from "node:timers/promises";
 import { getRefreshLeadMs } from "open-sse/services/tokenRefresh.js";
 import { getCredentialExpiryMs } from "open-sse/services/oauthCredentialManager.js";
 
@@ -14,7 +15,8 @@ const SENSITIVE_PROVIDERS = new Set(["antigravity", "gemini-cli"]);
 let started = false;
 let intervalHandle = null;
 let initialTimeoutHandle = null;
-let tickRunning = false;
+let tickPromise = null;
+let stopController = new AbortController();
 
 function isTruthyEnv(value) {
   if (value == null || value === "") return false;
@@ -88,12 +90,20 @@ async function refreshOne(connection) {
  * @param {{ loadConnections?: Function, refreshConnection?: Function }} [deps]
  */
 export async function runBackgroundTokenRefreshTick(deps = {}) {
-  if (tickRunning) return;
-  tickRunning = true;
+  if (tickPromise || stopController.signal.aborted) return;
+  tickPromise = runTick(deps, stopController.signal);
+  try {
+    await tickPromise;
+  } finally {
+    tickPromise = null;
+  }
+}
+
+async function runTick(deps, signal) {
   try {
     const load = deps.loadConnections || loadActiveConnections;
     const refresh = deps.refreshConnection || refreshOne;
-    const sleep = deps.sleep || ((ms) => new Promise((res) => setTimeout(res, ms)));
+    const sleep = deps.sleep || (ms => delay(ms, undefined, { signal }));
 
     const connections = await load();
     const due = selectConnectionsNeedingRefresh(connections, Date.now());
@@ -103,7 +113,7 @@ export async function runBackgroundTokenRefreshTick(deps = {}) {
     const baseSensitiveDelay = Number(process.env.BG_REFRESH_GOOGLE_DELAY_MS) || 12_000;
     const baseNormalDelay = Number(process.env.BG_REFRESH_DELAY_MS) || 1_500;
 
-    for (let i = 0; i < due.length; i++) {
+    for (let i = 0; i < due.length && !signal.aborted; i++) {
       const conn = due[i];
       try {
         await refresh(conn);
@@ -122,7 +132,7 @@ export async function runBackgroundTokenRefreshTick(deps = {}) {
       }
 
       // Sequential delay between accounts to prevent bursting upstream providers (especially Google Cloud)
-      if (i < due.length - 1) {
+      if (!signal.aborted && i < due.length - 1) {
         const isSensitive = SENSITIVE_PROVIDERS.has(conn.provider);
         const baseDelay = isSensitive ? baseSensitiveDelay : baseNormalDelay;
         const jitter = isSensitive ? Math.floor(Math.random() * 4000) : 200;
@@ -130,11 +140,9 @@ export async function runBackgroundTokenRefreshTick(deps = {}) {
       }
     }
   } catch (err) {
-    log.warn("BG_TOKEN_REFRESH", "Tick failed (swallowed)", {
+    if (!signal.aborted) log.warn("BG_TOKEN_REFRESH", "Tick failed (swallowed)", {
       error: err?.message ?? String(err),
     });
-  } finally {
-    tickRunning = false;
   }
 }
 
@@ -144,10 +152,11 @@ export async function runBackgroundTokenRefreshTick(deps = {}) {
  * @returns {boolean} true if started this call
  */
 export function startBackgroundTokenRefresh({ intervalMs } = {}) {
-  if (started) return false;
+  if (started || tickPromise) return false;
   if (isTruthyEnv(process.env.DISABLE_BACKGROUND_TOKEN_REFRESH)) return false;
   if (isNonServerRuntime()) return false;
 
+  stopController = new AbortController();
   started = true;
   const period = Number.isFinite(intervalMs) && intervalMs > 0 ? intervalMs : DEFAULT_INTERVAL_MS;
 
@@ -178,7 +187,9 @@ export function stopBackgroundTokenRefresh() {
     clearInterval(intervalHandle);
     intervalHandle = null;
   }
-  if (started) {
-    started = false;
-  }
+  started = false;
+  stopController.abort();
+  // The active refresh owns the credentials until its persistence completes.
+  // Do not cancel an OAuth request after the upstream may have rotated its token.
+  return tickPromise;
 }
