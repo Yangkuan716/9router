@@ -402,13 +402,14 @@ export default function ProviderLimits() {
       const response = await fetch(`/api/usage/${connection.id}/codex-reset-credits`, { cache: "no-store" });
       const result = await response.json();
       if (!response.ok) throw new Error(result.message || "Failed to load Codex reset credits");
-      if (result.pendingCreditId) throw new Error("Codex has not confirmed the previous redemption.");
-      if (!result.nextCredit) throw new Error("No eligible Codex reset credit is available.");
+      const credit = result.resumableCredit ?? result.nextCredit;
+      if (result.pendingCreditId && !result.resumableCredit) throw new Error("Codex has not confirmed the previous redemption. Check the original card on Codex.");
+      if (!credit) throw new Error("No eligible Codex reset credit is available.");
       setResetConfirmState({
         connection,
         resetCreditCount: result.availableCount,
-        selection: { account: result.account, creditId: result.nextCredit.id },
-        expiresAt: result.nextCredit.expiresAt,
+        selection: { account: result.account, creditId: credit.id, ...(result.resumableCredit && { resume: true }) },
+        expiresAt: credit.expiresAt,
       });
     } catch (error) {
       setErrors((prev) => ({ ...prev, [connection.id]: error.message }));
@@ -1576,11 +1577,13 @@ export default function ProviderLimits() {
           await handleResetCodexLimit(connection.id, connection.provider, resetConfirmState.selection);
           setResetConfirmState(null);
         }}
-        title={resetConfirmState?.connection?.provider === "claude" ? "Reset Claude limits?" : "Reset Codex limit?"}
+        title={resetConfirmState?.connection?.provider === "claude" ? "Reset Claude limits?" : resetConfirmState?.selection?.resume ? "Retry previous Codex reset?" : "Reset Codex limit?"}
         message={resetConfirmState?.connection?.provider === "claude"
           ? `Refills your ${formatClaudeResetClears(quotaData[resetConfirmState.connection.id]?.raw?.resetCredits?.clears)} now for ${getConnectionLabel(resetConfirmState.connection) || "this account"} · your weekly reset day stays ${formatCreditDate(quotaData[resetConfirmState.connection.id]?.raw?.resetCredits?.weeklyResetsAt)}. This cannot be undone. Resets left: ${resetConfirmState.resetCreditCount ?? 0}.`
+          : resetConfirmState?.selection?.resume
+          ? "Retry only the previously confirmed card using the original operation ID. No other card will be selected."
           : `Use 1 Codex reset credit for ${getConnectionLabel(resetConfirmState?.connection || {}) || "this account"}. This cannot be undone. Credit expiry: ${resetConfirmState?.expiresAt ? formatCreditDate(resetConfirmState.expiresAt) : "none"}. Remaining credits: ${resetConfirmState?.resetCreditCount ?? 0}.`}
-        confirmText="Reset limit"
+        confirmText={resetConfirmState?.selection?.resume ? "Retry original reset" : "Reset limit"}
         cancelText="Cancel"
         variant="danger"
         loading={Boolean(resettingLimitId)}

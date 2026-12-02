@@ -26,8 +26,8 @@ const list = (...credits) => Response.json({ available_count: credits.length, cr
 const context = { params: Promise.resolve({ connectionId: "conn_1" }) };
 const url = "http://localhost/api/usage/conn_1/codex-reset-credits";
 const get = async () => (await GET(new Request(url), context)).json();
-const post = (account, creditId) => POST(new Request(url, {
-  method: "POST", body: JSON.stringify({ account, creditId }),
+const post = (account, creditId, resume) => POST(new Request(url, {
+  method: "POST", body: JSON.stringify({ account, creditId, resume }),
 }), context);
 const calls = method => mocks.proxyAwareFetch.mock.calls.filter(([, options]) => options.method === method);
 
@@ -127,6 +127,49 @@ describe("Codex reset credits", () => {
     expect((await get()).nextCredit.id).toBe("b");
     expect((await post(account, "b")).status).toBe(200);
     expect(calls("POST")).toHaveLength(2);
+  });
+
+  it("resumes only an explicitly confirmed original operation with the same idempotency key", async () => {
+    let sendCount = 0;
+    let release;
+    let started;
+    const entered = new Promise(resolve => { started = resolve; });
+    mocks.proxyAwareFetch.mockImplementation(async (_, request) => {
+      if (request.method === "GET") return list(credit("a"), credit("b"));
+      sendCount++;
+      if (sendCount === 1) throw new DOMException("Unknown outcome", "TimeoutError");
+      started();
+      return new Promise(resolve => { release = resolve; });
+    });
+    const { account } = await get();
+    expect((await post(account, "a")).status).toBe(409);
+    expect(await get()).toMatchObject({ pendingCreditId: "a", resumableCredit: { id: "a" }, nextCredit: null });
+    expect((await post(account, "b", true)).status).toBe(409);
+    expect((await post(account, "a")).status).toBe(409);
+    const resumed = post(account, "a", true);
+    await entered;
+    expect((await post(account, "a", true)).status).toBe(409);
+    expect((await get()).resumableCredit).toBeNull();
+    expect(calls("POST")).toHaveLength(2);
+    expect(calls("POST")[1][1].body).toEqual(calls("POST")[0][1].body);
+    release(Response.json({ code: "reset", windows_reset: 2 }));
+    expect((await resumed).status).toBe(200);
+    expect((await post(account, "a", true)).status).toBe(409);
+  });
+
+  it("retains an unknown original operation after a rejected recovery authorization", async () => {
+    let sends = 0;
+    mocks.proxyAwareFetch.mockImplementation(async (_, request) => {
+      if (request.method === "GET") return list(credit("a"), credit("b"));
+      if (++sends === 1) throw new DOMException("Unknown outcome", "TimeoutError");
+      return Response.json({ error: "unauthorized" }, { status: 401 });
+    });
+    const { account } = await get();
+    expect((await post(account, "a")).status).toBe(409);
+    expect((await post(account, "a", true)).status).toBe(401);
+    expect(await get()).toMatchObject({ pendingCreditId: "a", nextCredit: null });
+    expect((await post(account, "b")).status).toBe(409);
+    expect(calls("POST").every(([, request]) => request.body === calls("POST")[0][1].body)).toBe(true);
   });
 
   it("never substitutes another card after confirmation or sends an unbound redemption", async () => {
