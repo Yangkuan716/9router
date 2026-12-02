@@ -42,6 +42,21 @@ describe("usage metadata privacy and unknown cost", () => {
     }
   });
 
+  it("counts new extra dispatches rather than summing old retry ordinals", async () => {
+    for (const [retryCount, retriedRequest, retries] of [[0, false, 0], [1, true, 1], [2, false, 12]]) {
+      await db.saveRequestUsage({
+        provider: "codex", model: "gpt-6.2-sol", tokens: { prompt_tokens: 10, completion_tokens: 5 },
+        attemptId: crypto.randomUUID(), retryCount, retriedRequest, retries,
+      });
+    }
+    for (const period of ["24h", "7d"]) {
+      const stats = await db.getUsageStats(period);
+      expect(stats.extraAttempts).toBe(3);
+      expect(stats.retriedRequests).toBe(1);
+      expect(stats.retryMeasuredRecords).toBe(3);
+    }
+  });
+
   it("persists only bounded details and protects historical records on read", async () => {
     const detail = { id: "privacy-test", provider: "codex", model: "gpt-6.2-sol", status: "success", latency: { total: 5 }, tokens: { prompt_tokens: 9 },
       request: { headers: { Authorization: secret }, messages: [{ content: secret }] }, providerRequest: { api_key: secret },

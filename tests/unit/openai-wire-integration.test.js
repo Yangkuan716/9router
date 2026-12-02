@@ -1,20 +1,20 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { executeMock } = vi.hoisted(() => ({ executeMock: vi.fn() }));
+const { executeMock, saveUsageMock } = vi.hoisted(() => ({ executeMock: vi.fn(), saveUsageMock: vi.fn(async () => {}) }));
 vi.mock("../../open-sse/executors/index.js", () => ({ getExecutor: () => ({ noAuth: true, execute: executeMock }) }));
 vi.mock("../../open-sse/utils/requestLogger.js", () => ({ createRequestLogger: async () => ({
   logClientRawRequest: vi.fn(), logRawRequest: vi.fn(), logTargetRequest: vi.fn(), logProviderResponse: vi.fn(),
   logConvertedResponse: vi.fn(), logError: vi.fn(), appendConvertedChunk: vi.fn(), appendOpenAIChunk: vi.fn(),
 }) }));
 vi.mock("@/lib/usageDb.js", () => ({
-  trackPendingRequest: vi.fn(), appendRequestLog: vi.fn(async () => {}), saveRequestDetail: vi.fn(async () => {}), saveRequestUsage: vi.fn(async () => {}),
+  trackPendingRequest: vi.fn(), appendRequestLog: vi.fn(async () => {}), saveRequestDetail: vi.fn(async () => {}), saveRequestUsage: saveUsageMock,
 }));
 
 const { handleChatCore } = await import("../../open-sse/handlers/chatCore.js");
 const tools = [{ type: "namespace", name: "mcp__docs", tools: [{ type: "function", name: "lookup", parameters: { type: "object", properties: {} } }] }];
 
-async function run(provider, body) {
-  return handleChatCore({ body, modelInfo: { provider, model: "gpt-5" },
+async function run(provider, body, attemptState) {
+  return handleChatCore({ body, attemptState, modelInfo: { provider, model: "gpt-5" },
     credentials: { apiKey: "fixture", providerSpecificData: {} }, connectionId: "fixture", sourceFormatOverride: "openai-responses",
     log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() }, rtkEnabled: false, headroomEnabled: false,
     cavemanEnabled: false, ponytailEnabled: false, pxpipeEnabled: false,
@@ -32,6 +32,20 @@ describe("native and bridged Responses dispatch", () => {
     const sent = executeMock.mock.calls[0][0];
     expect(sent.credentials.runtimeTransport.baseUrl).toBe("https://api.openai.com/v1/responses");
     expect(sent.body).toMatchObject(body);
+  });
+
+  it("records each additional dispatch once across a logical fallback route", async () => {
+    executeMock.mockImplementation(async () => ({
+      response: Response.json({ error: { message: "Model capacity exceeded" } }, { status: 503 }),
+      url: "fixture", headers: {}, replaySafe: true,
+    }));
+    const attemptState = { attempts: 0 };
+    for (let i = 0; i < 3; i++) {
+      await run("openai", { model: "gpt-5", input: "hello", stream: false }, attemptState);
+    }
+    expect(executeMock).toHaveBeenCalledTimes(3);
+    expect(saveUsageMock.mock.calls.map(([entry]) => [entry.retryCount, entry.retriedRequest]))
+      .toEqual([[0, false], [1, true], [1, false]]);
   });
 
   it.each(["json", "stream", "forced"])("restores the client namespace end-to-end through %s output", async (mode) => {
