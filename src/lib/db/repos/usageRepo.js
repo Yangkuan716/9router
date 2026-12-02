@@ -254,7 +254,19 @@ export async function getActiveRequests() {
   return { activeRequests, recentRequests, errorProvider };
 }
 
-export async function saveRequestUsage(entry) {
+const pendingUsageWrites = globalThis.__9routerPendingUsageWrites ??= new Set();
+
+export function saveRequestUsage(entry) {
+  const operation = writeRequestUsage(entry).finally(() => pendingUsageWrites.delete(operation));
+  pendingUsageWrites.add(operation);
+  return operation;
+}
+
+export async function flushUsageWrites() {
+  while (pendingUsageWrites.size) await Promise.allSettled([...pendingUsageWrites]);
+}
+
+async function writeRequestUsage(entry) {
   try {
     const db = await getAdapter();
 

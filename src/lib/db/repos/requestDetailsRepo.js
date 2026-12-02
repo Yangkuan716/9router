@@ -40,7 +40,8 @@ async function getObservabilityConfig() {
 
 let writeBuffer = [];
 let flushTimer = null;
-let isFlushing = false;
+let flushPromise = null;
+const pendingDetailSaves = new Set();
 
 export const __test__ = { safeDetail };
 
@@ -70,10 +71,14 @@ function safeDetail(item) {
   };
 }
 
-async function flushToDatabase() {
-  if (isFlushing) return;
-  if (writeBuffer.length === 0) return;
-  isFlushing = true;
+function flushToDatabase() {
+  if (!flushPromise && writeBuffer.length > 0) {
+    flushPromise = writeDetails().finally(() => { flushPromise = null; });
+  }
+  return flushPromise || Promise.resolve();
+}
+
+async function writeDetails() {
   try {
     // Drain entire buffer (loop in case more pushed during await)
     while (writeBuffer.length > 0) {
@@ -115,12 +120,16 @@ async function flushToDatabase() {
     }
   } catch (e) {
     console.error("[requestDetailsRepo] Batch write failed:", e);
-  } finally {
-    isFlushing = false;
   }
 }
 
-export async function saveRequestDetail(detail) {
+export function saveRequestDetail(detail) {
+  const operation = enqueueDetail(detail).finally(() => pendingDetailSaves.delete(operation));
+  pendingDetailSaves.add(operation);
+  return operation;
+}
+
+async function enqueueDetail(detail) {
   const config = await getObservabilityConfig();
   if (!config.enabled) {return;}
 
@@ -185,8 +194,11 @@ export async function getRequestDetailById(id) {
 }
 
 export async function flushRequestDetails() {
-  if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
-  if (writeBuffer.length > 0) await flushToDatabase();
+  do {
+    await Promise.allSettled([...pendingDetailSaves]);
+    if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
+    await flushToDatabase();
+  } while (pendingDetailSaves.size || writeBuffer.length || flushPromise);
 }
 
 function ensureShutdownHandler() {

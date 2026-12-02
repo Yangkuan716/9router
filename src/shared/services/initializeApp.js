@@ -108,7 +108,8 @@ export async function stopApp() {
   const { drainCodexQuotaProbes } = await import("@/sse/services/codexQuota.js");
   await drainCodexQuotaProbes();
   const { flushRequestDetails } = await import("@/lib/db/repos/requestDetailsRepo.js");
-  await flushRequestDetails();
+  const { flushUsageWrites } = await import("@/lib/db/repos/usageRepo.js");
+  await Promise.all([flushRequestDetails(), flushUsageWrites()]);
   const { closeDatabase } = await import("@/lib/db/driver.js");
   await closeDatabase();
   g.started = false;

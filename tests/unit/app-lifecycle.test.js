@@ -7,6 +7,8 @@ const mocks = vi.hoisted(() => ({
   startBackgroundTokenRefresh: vi.fn(), stopBackgroundTokenRefresh: vi.fn(),
   drainCodexQuotaProbes: vi.fn(), stopModelCatalogSync: vi.fn(), killCloudflared: vi.fn(), killAllBridges: vi.fn(),
   setTunnelUnexpectedExitCallback: vi.fn(),
+  flushRequestDetails: vi.fn(async () => {}), flushUsageWrites: vi.fn(async () => {}),
+  closeDatabase: vi.fn(async () => {}),
 }));
 vi.mock("@/lib/localDb", () => ({ ...mocks, updateSettings: vi.fn(), getApiKeys: vi.fn() }));
 vi.mock("@/lib/tunnel", () => ({
@@ -25,6 +27,10 @@ vi.mock("@/lib/modelCatalog/sync.js", () => ({ stopModelCatalogSync: mocks.stopM
 vi.mock("@/shared/services/quotaAutoPing", () => ({ startQuotaAutoPing: mocks.startQuotaAutoPing, stopQuotaAutoPing: mocks.stopQuotaAutoPing }));
 vi.mock("@/sse/services/codexQuota.js", () => ({ drainCodexQuotaProbes: mocks.drainCodexQuotaProbes }));
 vi.mock("@/sse/services/backgroundTokenRefresh.js", () => ({ startBackgroundTokenRefresh: mocks.startBackgroundTokenRefresh, stopBackgroundTokenRefresh: mocks.stopBackgroundTokenRefresh }));
+
+vi.mock("@/lib/db/repos/requestDetailsRepo.js", () => ({ flushRequestDetails: mocks.flushRequestDetails }));
+vi.mock("@/lib/db/repos/usageRepo.js", () => ({ flushUsageWrites: mocks.flushUsageWrites }));
+vi.mock("@/lib/db/driver.js", () => ({ closeDatabase: mocks.closeDatabase }));
 
 describe("application lifecycle", () => {
   beforeEach(() => {
@@ -55,6 +61,25 @@ describe("application lifecycle", () => {
     expect(mocks.stopModelCatalogSync).toHaveBeenCalledTimes(1);
     expect(mocks.drainCodexQuotaProbes).toHaveBeenCalledTimes(1);
     expect(mocks.killCloudflared).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not close SQLite until both pending write owners have finished", async () => {
+    const { stopApp } = await import("../../src/shared/services/initializeApp.js");
+    let resolveDetails, resolveUsage;
+    mocks.flushRequestDetails.mockImplementationOnce(() => new Promise(resolve => { resolveDetails = resolve; }));
+    mocks.flushUsageWrites.mockImplementationOnce(() => new Promise(resolve => { resolveUsage = resolve; }));
+    const stopping = stopApp();
+    await vi.waitFor(() => {
+      expect(resolveDetails).toBeTypeOf("function");
+      expect(resolveUsage).toBeTypeOf("function");
+    });
+    expect(mocks.closeDatabase).not.toHaveBeenCalled();
+    resolveDetails();
+    await Promise.resolve();
+    expect(mocks.closeDatabase).not.toHaveBeenCalled();
+    resolveUsage();
+    await stopping;
+    expect(mocks.closeDatabase).toHaveBeenCalledTimes(1);
   });
 
   it("cancels pending startup during shutdown", async () => {
