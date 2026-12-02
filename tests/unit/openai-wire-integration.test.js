@@ -11,6 +11,7 @@ vi.mock("@/lib/usageDb.js", () => ({
 }));
 
 const { handleChatCore } = await import("../../open-sse/handlers/chatCore.js");
+const { DefaultExecutor } = await import("../../open-sse/executors/default.js");
 const tools = [{ type: "namespace", name: "mcp__docs", tools: [{ type: "function", name: "lookup", parameters: { type: "object", properties: {} } }] }];
 
 async function run(provider, body, onRequestSuccess) {
@@ -24,6 +25,35 @@ async function run(provider, body, onRequestSuccess) {
 
 describe("native and bridged Responses dispatch", () => {
   beforeEach(() => vi.clearAllMocks());
+
+  it.each([false, true])("receives and records real OpenAI usage trailers (client stream=%s)", async (stream) => {
+    const usage = { prompt_tokens: 120, completion_tokens: 4, total_tokens: 124 };
+    executeMock.mockImplementationOnce(async (args) => {
+      const sent = new DefaultExecutor("openai").transformRequest(args.model, args.body, args.stream, args.credentials);
+      const chunks = [
+        { id: "chat_usage", model: "gpt-6-luna", choices: [{ index: 0, delta: { role: "assistant", content: "OK" } }], usage: null },
+        { id: "chat_usage", model: "gpt-6-luna", choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage: null },
+      ];
+      if (sent.stream_options?.include_usage === true) {
+        chunks.push({ id: "chat_usage", model: "gpt-6-luna", choices: [], usage });
+      }
+      return { response: new Response(chunks.map(c => `data: ${JSON.stringify(c)}\n\n`).join("") + "data: [DONE]\n\n",
+        { headers: { "content-type": "text/event-stream" } }), url: "fixture", headers: {} };
+    });
+    const result = await run("openai", { model: "gpt-6-luna", input: "Reply exactly OK.", stream });
+    expect(result.success).toBe(true);
+    const raw = await result.response.text();
+    const response = stream
+      ? raw.split("\n").filter(l => l.startsWith("data: {")).map(l => JSON.parse(l.slice(6)))
+          .find(e => e.type === "response.completed")?.response
+      : JSON.parse(raw);
+    expect(response?.usage).toMatchObject({ input_tokens: 120, output_tokens: 4, total_tokens: 124 });
+    expect(saveUsageMock).toHaveBeenCalledTimes(1);
+    expect(saveUsageMock).toHaveBeenCalledWith(expect.objectContaining({
+      provider: "openai", model: "gpt-6-luna",
+      tokens: expect.objectContaining({ prompt_tokens: 120, completion_tokens: 4 }),
+    }));
+  });
 
   it("routes configured OpenAI-compatible Responses input without losing reasoning or cache settings", async () => {
     executeMock.mockResolvedValue({ response: new Response("data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } }), url: "fixture", headers: {} });

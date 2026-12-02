@@ -116,8 +116,9 @@ export class DefaultExecutor extends BaseExecutor {
     }
 
     if (transformed && typeof transformed === "object") {
-      if (this.provider === "openai" && stream === true && transformed.stream !== true) {
-        transformed = { ...transformed, stream: true };
+      if (this.provider === "openai" && stream === true) {
+        transformed = { ...transformed, stream: true,
+          stream_options: { ...transformed.stream_options, include_usage: true } };
       }
       // OpenAI-compatible upstreams (NVIDIA NIM, DeepSeek) reject `stream_options` on
       // non-streaming requests with 400 "Stream options can only be defined when stream=True".

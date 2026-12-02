@@ -13,7 +13,7 @@ Baseline: v0.5.123 / 5ae63d22847e07042e235b40e1d926b65e509013.
 | 需求 | 保留边界 | 上游参考 / 退休依据 |
 | --- | --- | --- |
 | Codex 额度重置 | FEFO 选择有效卡，确认账户与卡 ID，同一兑换复用幂等 ID；持久化未决操作，核实同一卡的结果；使用准确的额度时间，仅在可信账号、额度池与锁版本核对后恢复。 | [#4305](https://github.com/decolua/9router/pull/4305), [#4935](https://github.com/decolua/9router/pull/4935), [#5924](https://github.com/decolua/9router/pull/5924)。以原卡兑换、并发、401、未知结果、额度池隔离与外部重置回归为准。 |
-| OpenAI | 复用 OpenAI Compatible / Responses 节点；规范端点 URL、保留 reasoning 与工具、严格错误处理；原生官方 OpenAI Provider 模型目录与默认 Chat 行为保持上游。 | [#5669](https://github.com/decolua/9router/pull/5669)。通过严格兼容节点 URL、参数和响应测试后退休。 |
+| OpenAI | 复用 OpenAI Compatible / Responses 节点；规范端点 URL、保留 reasoning 与工具、严格错误处理；原生官方 OpenAI Provider 模型目录与默认 Chat 行为保持上游；强制流式 Chat 请求使用官方 stream_options.include_usage 获取真实用量。 | [#5669](https://github.com/decolua/9router/pull/5669)。通过严格兼容节点 URL、参数和响应测试后退休。 |
 | Antigravity | 复用原有模型、认证、额度及执行器；Responses namespace/custom tool 在已有翻译链中保真，补齐 Gemini 非流式返回及持久工具签名恢复。 | [#5799](https://github.com/decolua/9router/pull/5799), [#5863](https://github.com/decolua/9router/pull/5863), [#5894](https://github.com/decolua/9router/pull/5894), [#4298](https://github.com/decolua/9router/pull/4298)。不引入通用工具管理平台；验证目标路径的工具名、类型、参数和多轮关联后退休。 |
 
 必要辅助修复：Codex/OpenAI 路径在未知执行结果时禁止重放，明确 SSE 启动过载交给原有账户路由；参考 [#5926](https://github.com/decolua/9router/pull/5926)。参考 [#5829](https://github.com/decolua/9router/pull/5829) 在 Next.js 启动时调用已有 bootstrap。通用正常停止、CLI、托盘及后台任务管理恢复官方行为；退出前应先完成在途任务，不能声称 SIGKILL 能安全排空。

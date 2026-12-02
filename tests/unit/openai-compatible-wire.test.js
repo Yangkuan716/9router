@@ -62,10 +62,23 @@ describe("OpenAI native and compatible wire boundaries", () => {
     expect(out.messages).toEqual(body.messages);
   });
 
-  it("requests streaming upstream when the OpenAI executor is forced to stream", () => {
-    const body = { input: "hello", stream: false };
+  it.each([false, true])("requests official usage when OpenAI streams (client stream=%s)", (stream) => {
+    const body = { messages: [{ role: "user", content: "hello" }], stream,
+      stream_options: { include_usage: false } };
+    const original = structuredClone(body);
     const out = new DefaultExecutor("openai").transformRequest(model, body, true, {});
-    expect(out).toEqual({ input: "hello", stream: true });
-    expect(body.stream).toBe(false);
+    expect(out).toEqual({ ...body, stream: true, stream_options: { include_usage: true } });
+    expect(body).toEqual(original);
+  });
+
+  it("adds usage options when absent, without leaking them to Responses or unrelated providers", () => {
+    const body = { messages: [], stream: false };
+    expect(new DefaultExecutor("openai").transformRequest(model, body, true, {}))
+      .toEqual({ ...body, stream: true, stream_options: { include_usage: true } });
+    expect(new DefaultExecutor("openai").transformRequest(model, body, false, {}).stream_options).toBeUndefined();
+    for (const provider of [node, "openai-compatible-chat-fixture", "nvidia"]) {
+      expect(new DefaultExecutor(provider).transformRequest(model, { stream: true }, true, {})
+        .stream_options).toBeUndefined();
+    }
   });
 });
