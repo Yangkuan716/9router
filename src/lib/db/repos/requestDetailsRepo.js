@@ -4,9 +4,6 @@ import { parseJson, stringifyJson } from "../helpers/jsonCol.js";
 const DEFAULT_MAX_RECORDS = 200;
 const DEFAULT_BATCH_SIZE = 20;
 const DEFAULT_FLUSH_INTERVAL_MS = 5000;
-const DEFAULT_MAX_JSON_SIZE = 5 * 1024;
-const RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
-const MAX_RECORDS = 2000;
 const CONFIG_CACHE_TTL_MS = 5000;
 
 let cachedConfig = null;
@@ -18,30 +15,16 @@ async function getObservabilityConfig() {
     const { getSettings } = await import("./settingsRepo.js");
     const settings = await getSettings();
     const envRequestLogs = process.env.ENABLE_REQUEST_LOGS;
-    if (envRequestLogs !== undefined) {
-      const enabled = envRequestLogs.toLowerCase() === "true";
-      cachedConfig = {
-        enabled,
-        maxRecords: settings.observabilityMaxRecords || parseInt(process.env.OBSERVABILITY_MAX_RECORDS || String(DEFAULT_MAX_RECORDS), 10),
-        batchSize: settings.observabilityBatchSize || parseInt(process.env.OBSERVABILITY_BATCH_SIZE || String(DEFAULT_BATCH_SIZE), 10),
-        flushIntervalMs: settings.observabilityFlushIntervalMs || parseInt(process.env.OBSERVABILITY_FLUSH_INTERVAL_MS || String(DEFAULT_FLUSH_INTERVAL_MS), 10),
-        maxJsonSize: (settings.observabilityMaxJsonSize || parseInt(process.env.OBSERVABILITY_MAX_JSON_SIZE || "5", 10)) * 1024,
-      };
-      cachedConfigTs = Date.now();
-      return cachedConfig;
-    }
-    const envFallback = process.env.OBSERVABILITY_ENABLED !== "false";
-    const uiFlag = typeof settings.enableObservability === "boolean";
-    const enabled = uiFlag
-      ? settings.enableObservability
-      : envFallback;
+    const enabled = envRequestLogs !== undefined
+      ? envRequestLogs.toLowerCase() === "true"
+      : typeof settings.enableObservability === "boolean"
+        ? settings.enableObservability : process.env.OBSERVABILITY_ENABLED !== "false";
 
     cachedConfig = {
       enabled,
       maxRecords: settings.observabilityMaxRecords || parseInt(process.env.OBSERVABILITY_MAX_RECORDS || String(DEFAULT_MAX_RECORDS), 10),
       batchSize: settings.observabilityBatchSize || parseInt(process.env.OBSERVABILITY_BATCH_SIZE || String(DEFAULT_BATCH_SIZE), 10),
       flushIntervalMs: settings.observabilityFlushIntervalMs || parseInt(process.env.OBSERVABILITY_FLUSH_INTERVAL_MS || String(DEFAULT_FLUSH_INTERVAL_MS), 10),
-      maxJsonSize: (settings.observabilityMaxJsonSize || parseInt(process.env.OBSERVABILITY_MAX_JSON_SIZE || "5", 10)) * 1024,
     };
   } catch {
     cachedConfig = {
@@ -49,7 +32,6 @@ async function getObservabilityConfig() {
       maxRecords: DEFAULT_MAX_RECORDS,
       batchSize: DEFAULT_BATCH_SIZE,
       flushIntervalMs: DEFAULT_FLUSH_INTERVAL_MS,
-      maxJsonSize: DEFAULT_MAX_JSON_SIZE,
     };
   }
   cachedConfigTs = Date.now();
@@ -60,17 +42,7 @@ let writeBuffer = [];
 let flushTimer = null;
 let isFlushing = false;
 
-function sanitizeHeaders(headers) {
-  if (!headers || typeof headers !== "object") return {};
-  const sensitiveKeys = ["authorization", "x-api-key", "cookie", "token", "api-key"];
-  const sanitized = { ...headers };
-  for (const key of Object.keys(sanitized)) {
-    if (sensitiveKeys.some((s) => key.toLowerCase().includes(s))) delete sanitized[key];
-  }
-  return sanitized;
-}
-
-export const __test__ = { sanitizeHeaders, safeDetail };
+export const __test__ = { safeDetail };
 
 function generateDetailId(model) {
   const timestamp = new Date().toISOString();
@@ -123,10 +95,6 @@ async function flushToDatabase() {
             status: item.status || null,
             latency: item.latency || {},
             tokens: item.tokens || {},
-            request: item.request,
-            providerRequest: item.providerRequest,
-            providerResponse: item.providerResponse,
-            response: item.response,
             pxpipe: item.pxpipe || undefined,
           });
 
@@ -135,9 +103,7 @@ async function flushToDatabase() {
             [record.id, record.timestamp, record.provider, record.model, record.connectionId, record.status, stringifyJson(record)]
           );
         }
-
-        db.run(`DELETE FROM requestDetails WHERE timestamp < ?`, [new Date(Date.now() - RETENTION_MS).toISOString()]);
-        const maxRecords = Number.isFinite(config.maxRecords) && config.maxRecords > 0 ? Math.min(config.maxRecords, MAX_RECORDS) : DEFAULT_MAX_RECORDS;
+        const maxRecords = Number.isSafeInteger(config.maxRecords) && config.maxRecords > 0 ? config.maxRecords : DEFAULT_MAX_RECORDS;
         const cnt = db.get(`SELECT COUNT(*) as c FROM requestDetails`);
         if (cnt && cnt.c > maxRecords) {
           db.run(
@@ -175,7 +141,6 @@ export async function saveRequestDetail(detail) {
 
 export async function getRequestDetails(filter = {}) {
   const db = await getAdapter();
-  db.run(`DELETE FROM requestDetails WHERE timestamp < ?`, [new Date(Date.now() - RETENTION_MS).toISOString()]);
   const conds = [];
   const params = [];
 
@@ -215,7 +180,6 @@ export async function getDistinctProviders() {
 
 export async function getRequestDetailById(id) {
   const db = await getAdapter();
-  db.run(`DELETE FROM requestDetails WHERE timestamp < ?`, [new Date(Date.now() - RETENTION_MS).toISOString()]);
   const row = db.get(`SELECT data FROM requestDetails WHERE id = ?`, [id]);
   return row ? safeDetail(parseJson(row.data, {})) : null;
 }

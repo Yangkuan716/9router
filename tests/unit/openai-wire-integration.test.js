@@ -13,8 +13,8 @@ vi.mock("@/lib/usageDb.js", () => ({
 const { handleChatCore } = await import("../../open-sse/handlers/chatCore.js");
 const tools = [{ type: "namespace", name: "mcp__docs", tools: [{ type: "function", name: "lookup", parameters: { type: "object", properties: {} } }] }];
 
-async function run(provider, body, attemptState, onRequestSuccess) {
-  return handleChatCore({ body, attemptState, onRequestSuccess, modelInfo: { provider, model: "gpt-5" },
+async function run(provider, body, onRequestSuccess) {
+  return handleChatCore({ body, onRequestSuccess, modelInfo: { provider, model: "gpt-5" },
     credentials: { apiKey: "fixture", providerSpecificData: {} }, connectionId: "fixture", sourceFormatOverride: "openai-responses",
     log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() }, rtkEnabled: false, headroomEnabled: false,
     cavemanEnabled: false, ponytailEnabled: false, pxpipeEnabled: false,
@@ -34,18 +34,19 @@ describe("native and bridged Responses dispatch", () => {
     expect(sent.body).toMatchObject(body);
   });
 
-  it("records each additional dispatch once across a logical fallback route", async () => {
+  it("retains separate failure records for multiple dispatches", async () => {
     executeMock.mockImplementation(async () => ({
       response: Response.json({ error: { message: "Model capacity exceeded" } }, { status: 503 }),
       url: "fixture", headers: {}, replaySafe: true,
     }));
-    const attemptState = { attempts: 0 };
     for (let i = 0; i < 3; i++) {
-      await run("openai", { model: "gpt-5", input: "hello", stream: false }, attemptState);
+      await run("openai", { model: "gpt-5", input: "hello", stream: false });
     }
     expect(executeMock).toHaveBeenCalledTimes(3);
-    expect(saveUsageMock.mock.calls.map(([entry]) => [entry.retryCount, entry.retriedRequest]))
-      .toEqual([[0, false], [1, true], [1, false]]);
+    const records = saveUsageMock.mock.calls.map(([entry]) => entry);
+    expect(records).toHaveLength(3);
+    expect(records.every(entry => entry.status === "failed_503" && entry.latency.total >= 0)).toBe(true);
+    expect(new Set(records.map(entry => entry.attemptId)).size).toBe(3);
   });
 
   it.each([["openai", false], ["openai", true], ["openai-compatible-chat-fixture", false]])("rejects a 200 error envelope for %s (stream=%s) without clearing health or replay", async (provider, stream) => {
@@ -54,7 +55,7 @@ describe("native and bridged Responses dispatch", () => {
       url: "fixture", headers: {},
     });
     const onRequestSuccess = vi.fn();
-    const result = await run(provider, { model: "gpt-5", input: "hello", stream }, undefined, onRequestSuccess);
+    const result = await run(provider, { model: "gpt-5", input: "hello", stream }, onRequestSuccess);
     expect(result.success).toBe(false);
     expect(result.response.status).toBe(502);
     expect(result.replaySafe).not.toBe(true);

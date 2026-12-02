@@ -15,12 +15,6 @@ export default function OverviewCards({ stats }) {
         {(stats.failedAttempts > 0 || stats.cancelledAttempts > 0) && (
           <span className="text-[10px] text-text-muted">{fmt(stats.failedAttempts)} failed · {fmt(stats.cancelledAttempts)} cancelled</span>
         )}
-        {stats.retryMeasuredRecords > 0 && (
-          <span className="text-[10px] text-text-muted">{fmt(stats.extraAttempts)} extra dispatches · {fmt(stats.retriedRequests)} retried routes</span>
-        )}
-        {stats.totalRequests > (stats.retryMeasuredRecords || 0) && (
-          <span className="text-[10px] text-text-muted">Retry counts unavailable for older or non-chat records</span>
-        )}
       </Card>
       <Card className="flex min-w-0 flex-col items-center text-center gap-1 px-3 py-3 sm:px-4">
         <span className="text-text-muted text-xs uppercase font-semibold sm:text-sm">Total Input Tokens</span>

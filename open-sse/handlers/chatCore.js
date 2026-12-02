@@ -63,7 +63,7 @@ export function stripContinuityFields(body) {
   return body;
 }
 
-export async function handleChatCore({ body, modelInfo, credentials, log, onCredentialsRefreshed, onRequestSuccess, onDisconnect, clientRawRequest, connectionId, userAgent, apiKey, ccFilterNaming, rtkEnabled, headroomEnabled, headroomUrl, headroomCompressUserMessages, headroomTimeoutMs, cavemanEnabled, cavemanLevel, ponytailEnabled, ponytailLevel, customPromptEnabled, customPrompt, reaAllowEnabled, pxpipeEnabled, pxpipeMinChars, pxpipeTimeoutMs, pxpipeTransform, onPxpipeEvent, sourceFormatOverride, providerThinking, providerOverrides, signal, attemptState = { attempts: 0 } }) {
+export async function handleChatCore({ body, modelInfo, credentials, log, onCredentialsRefreshed, onRequestSuccess, onDisconnect, clientRawRequest, connectionId, userAgent, apiKey, ccFilterNaming, rtkEnabled, headroomEnabled, headroomUrl, headroomCompressUserMessages, headroomTimeoutMs, cavemanEnabled, cavemanLevel, ponytailEnabled, ponytailLevel, customPromptEnabled, customPrompt, reaAllowEnabled, pxpipeEnabled, pxpipeMinChars, pxpipeTimeoutMs, pxpipeTransform, onPxpipeEvent, sourceFormatOverride, providerThinking, providerOverrides, signal }) {
   const { provider, model } = modelInfo;
   const noReplay = requiresReplayProtection(provider);
   const requestStartTime = Date.now();
@@ -354,17 +354,10 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   log?.debug?.("REQUEST", `${provider.toUpperCase()} | ${model} | ${msgCount} msgs`);
 
   const attemptId = crypto.randomUUID();
-  let retryCount = 0;
-  let retriedRequest = false;
-  const countDispatch = () => {
-    const previous = attemptState.attempts++;
-    if (previous > 0) retryCount++;
-    if (previous === 1) retriedRequest = true;
-  };
   const recordUsage = (tokens, status = "ok", latency = { total: Date.now() - requestStartTime }) => {
     if (usageRecorded) return;
     usageRecorded = true;
-    saveUsageStats({ provider, model, tokens, status, latency, attemptId, retryCount, retriedRequest,
+    saveUsageStats({ provider, model, tokens, status, latency, attemptId,
       connectionId, apiKey, endpoint: clientRawRequest?.endpoint, silent: true });
   };
   let usageRecorded = false;
@@ -426,7 +419,6 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   // exception: it is decoded by the executor into OpenAI-compatible output.
   let providerResponseFormat = targetFormat;
   try {
-    countDispatch();
     const result = await executor.execute({
       model,
       body: translatedBody,
@@ -502,7 +494,6 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
           try { await onCredentialsRefreshed(newCredentials); } catch (e) { log?.warn?.("TOKEN", `onCredentialsRefreshed failed: ${e.message}`); }
         }
         try {
-          countDispatch();
           const retryResult = await executor.execute({
             model,
             body: translatedBody,

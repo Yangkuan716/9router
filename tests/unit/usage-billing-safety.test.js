@@ -39,7 +39,7 @@ describe("usage and API-equivalent billing", () => {
   it("keeps Responses cache, reasoning and estimated provenance, and records failures without usage", () => {
     expect(canonicalizeUsage({ input_tokens: 100, output_tokens: 20, input_tokens_details: { cached_tokens: 30 }, output_tokens_details: { reasoning_tokens: 10 }, estimated: true })).toMatchObject({ cached_tokens: 30, reasoning_tokens: 10, estimated: true });
     saveRequestUsage.mockResolvedValue(undefined);
-    saveUsageStats({ provider: "codex", model: "gpt-6.2-sol", status: "FAILED 502", latency: { total: 19 }, retryCount: 1, silent: true });
-    expect(saveRequestUsage).toHaveBeenCalledWith(expect.objectContaining({ status: "FAILED 502", latency: { total: 19 }, retryCount: 1 }));
+    saveUsageStats({ provider: "codex", model: "gpt-6.2-sol", status: "FAILED 502", latency: { total: 19 }, silent: true });
+    expect(saveRequestUsage).toHaveBeenCalledWith(expect.objectContaining({ status: "FAILED 502", latency: { total: 19 } }));
   });
 });

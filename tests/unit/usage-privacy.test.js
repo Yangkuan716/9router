@@ -14,7 +14,7 @@ beforeAll(async () => {
   vi.resetModules();
   db = await import("@/lib/db/index.js");
   await db.initDb();
-  await db.updateSettings({ enableObservability: true, observabilityBatchSize: 1 });
+  await db.updateSettings({ enableObservability: true, observabilityBatchSize: 1, observabilityMaxRecords: 2 });
   adapter = await (await import("@/lib/db/driver.js")).getAdapter();
 });
 
@@ -42,18 +42,20 @@ describe("usage metadata privacy and unknown cost", () => {
     }
   });
 
-  it("counts extra dispatches and retried routes", async () => {
-    for (const [retryCount, retriedRequest] of [[0, false], [1, true], [2, false]]) {
+  it("keeps each execution record and its real status without separate retry statistics", async () => {
+    for (const status of ["ok", "failed_503", "cancelled"]) {
       await db.saveRequestUsage({
         provider: "codex", model: "gpt-6.2-sol", tokens: { prompt_tokens: 10, completion_tokens: 5 },
-        attemptId: crypto.randomUUID(), retryCount, retriedRequest,
+        attemptId: crypto.randomUUID(), status, latency: { total: 7 },
       });
     }
+    const records = await db.getUsageHistory({ model: "gpt-6.2-sol" });
+    expect(records.map(entry => entry.status)).toEqual(["ok", "failed_503", "cancelled"]);
+    expect(records.every(entry => entry.meta.latency.total === 7)).toBe(true);
     for (const period of ["24h", "7d"]) {
       const stats = await db.getUsageStats(period);
-      expect(stats.extraAttempts).toBe(3);
-      expect(stats.retriedRequests).toBe(1);
-      expect(stats.retryMeasuredRecords).toBe(3);
+      expect(stats.failedAttempts).toBe(1);
+      expect(stats.cancelledAttempts).toBe(1);
     }
   });
 
@@ -66,28 +68,40 @@ describe("usage metadata privacy and unknown cost", () => {
     const row = adapter.get("SELECT data FROM requestDetails WHERE id = ?", [detail.id]);
     expect(row.data).not.toContain(secret);
     expect(await db.getRequestDetailById(detail.id)).toMatchObject({ latency: { total: 5 }, tokens: { prompt_tokens: 9 }, request: { redacted: true } });
-    adapter.run("INSERT INTO requestDetails(id, timestamp, provider, model, status, data) VALUES (?, ?, ?, ?, ?, ?)", ["legacy-private", new Date().toISOString(), "codex", "test", "success", JSON.stringify({ ...detail, id: "legacy-private" })]);
-    expect(JSON.stringify(await db.getRequestDetailById("legacy-private"))).not.toContain(secret);
+    const legacyTimestamp = "2000-01-01T00:00:00.000Z";
+    adapter.run("INSERT INTO requestDetails(id, timestamp, provider, model, status, data) VALUES (?, ?, ?, ?, ?, ?)", ["legacy-private", legacyTimestamp, "codex", "test", "success", JSON.stringify({ ...detail, id: "legacy-private", timestamp: legacyTimestamp })]);
+    const legacy = await db.getRequestDetailById("legacy-private");
+    expect(legacy).toMatchObject({ id: "legacy-private", request: { redacted: true } });
+    expect(JSON.stringify(legacy)).not.toContain(secret);
+    const listed = await db.getRequestDetails();
+    expect(listed.details.map(entry => entry.id)).toContain("legacy-private");
+    expect(JSON.stringify(listed)).not.toContain(secret);
+    expect(adapter.get("SELECT data FROM requestDetails WHERE id = ?", ["legacy-private"])).toBeTruthy();
+    await db.saveRequestDetail({ ...detail, id: "latest-private" });
+    await vi.waitFor(() => {
+      expect(adapter.get("SELECT data FROM requestDetails WHERE id = ?", ["latest-private"])).toBeTruthy();
+      expect(adapter.get("SELECT COUNT(*) AS n FROM requestDetails").n).toBe(2);
+      expect(adapter.get("SELECT data FROM requestDetails WHERE id = ?", ["legacy-private"])).toBeFalsy();
+    });
   });
 
-  it("writes metadata-only diagnostic sessions with age and count limits", () => {
+  it("never creates automatic diagnostic files, even when the legacy flag is set", () => {
     const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "9router-diagnostics-"));
-    const logs = path.join(cwd, "logs");
-    fs.mkdirSync(logs);
-    fs.mkdirSync(path.join(logs, "request-1000000000000-old"));
-    for (let i = 0; i < 200; i++) fs.mkdirSync(path.join(logs, `request-${Date.now() - i}-test${i}`));
-    fs.mkdirSync(path.join(logs, "unrelated"));
-    const moduleUrl = new URL("../../open-sse/utils/requestLogger.js", import.meta.url).href;
-    const script = `const {createRequestLogger}=await import(${JSON.stringify(moduleUrl)}); const l=await createRequestLogger(); l.logTargetRequest("https://example.invalid/?key=${secret}", {Authorization:"${secret}"}, {message:"${secret}"}); l.logProviderResponse(500,"${secret}",{cookie:"${secret}"},{text:"${secret}"}); l.appendProviderChunk("${secret}"); l.logError(new Error("${secret}"));`;
-    const run = spawnSync(process.execPath, ["--input-type=module", "-e", script], { cwd, env: { ...process.env, ENABLE_REQUEST_LOGS: "true" }, encoding: "utf8" });
-    expect(run.status).toBe(0);
-    const entries = fs.readdirSync(logs);
-    expect(entries.filter((name) => name.startsWith("request-")).length).toBeLessThanOrEqual(200);
-    expect(entries).toContain("unrelated");
-    expect(entries).not.toContain("request-1000000000000-old");
-    for (const name of entries.filter((entry) => entry.startsWith("request-"))) {
-      for (const file of fs.readdirSync(path.join(logs, name))) expect(fs.readFileSync(path.join(logs, name, file), "utf8")).not.toContain(secret);
+    try {
+      const logs = path.join(cwd, "logs");
+      fs.mkdirSync(logs);
+      const existing = path.join(logs, "request-1000000000000-old");
+      fs.mkdirSync(existing);
+      fs.writeFileSync(path.join(existing, "sentinel"), "preserve");
+      const moduleUrl = new URL("../../open-sse/utils/requestLogger.js", import.meta.url).href;
+      const script = `const {createRequestLogger}=await import(${JSON.stringify(moduleUrl)}); const l=await createRequestLogger(); if(l.sessionPath!==null)throw new Error("unexpected session"); l.logTargetRequest("https://example.invalid/?key=${secret}", {Authorization:"${secret}"}, {message:"${secret}"}); l.logProviderResponse(500,"${secret}",{cookie:"${secret}"},{text:"${secret}"}); l.appendProviderChunk("${secret}"); l.logError(new Error("${secret}"));`;
+      const run = spawnSync(process.execPath, ["--input-type=module", "-e", script], { cwd, env: { ...process.env, ENABLE_REQUEST_LOGS: "true" }, encoding: "utf8" });
+      expect(run.status).toBe(0);
+      expect(fs.readdirSync(logs)).toEqual(["request-1000000000000-old"]);
+      expect(fs.readdirSync(existing)).toEqual(["sentinel"]);
+      expect(fs.readFileSync(path.join(existing, "sentinel"), "utf8")).toBe("preserve");
+    } finally {
+      fs.rmSync(cwd, { recursive: true, force: true });
     }
-    fs.rmSync(cwd, { recursive: true, force: true });
   });
 });

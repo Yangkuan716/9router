@@ -87,11 +87,6 @@ function aggregateEntryToDay(day, entry) {
   day.unknownCostRequests = (day.unknownCostRequests || 0) + unknownCostRequests;
   day.failedAttempts = (day.failedAttempts || 0) + (entry.status && !["ok", "success", "cancelled"].includes(entry.status) ? 1 : 0);
   day.cancelledAttempts = (day.cancelledAttempts || 0) + (entry.status === "cancelled" ? 1 : 0);
-  if (Number.isSafeInteger(entry.retryCount) && entry.retryCount >= 0) {
-    day.extraAttempts = (day.extraAttempts || 0) + entry.retryCount;
-    day.retriedRequests = (day.retriedRequests || 0) + (entry.retriedRequest === true ? 1 : 0);
-    day.retryMeasuredRecords = (day.retryMeasuredRecords || 0) + 1;
-  }
   day.estimatedTokenRequests = (day.estimatedTokenRequests || 0) + (entry.tokens?.estimated ? 1 : 0);
 
   day.byProvider ||= {};
@@ -309,7 +304,6 @@ export async function saveRequestUsage(entry) {
           promptTokens, completionTokens, entry.cost, entry.status || "ok",
           stringifyJson(tokens), stringifyJson({
             latency: entry.latency, attemptId: entry.attemptId,
-            retryCount: entry.retryCount, retriedRequest: entry.retriedRequest,
             tokenBasis: tokens.estimated ? "estimated" : (promptTokens || completionTokens ? "upstream" : "unknown"),
             costBasis: entry.provider === "codex" ? "api_equivalent" : "estimate",
           }),
@@ -430,7 +424,6 @@ export async function getUsageStats(period = "all") {
     totalRequests: 0,
     totalPromptTokens: 0, totalCompletionTokens: 0, totalCachedTokens: 0, totalCost: 0, totalUnknownCostRequests: 0, totalEstimatedTokenRequests: 0,
     failedAttempts: 0, cancelledAttempts: 0,
-    extraAttempts: 0, retriedRequests: 0, retryMeasuredRecords: 0,
     byProvider: {}, byModel: {}, byAccount: {}, byApiKey: {}, byEndpoint: {},
     last10Minutes: [],
     pending: pendingRequests,
@@ -497,9 +490,6 @@ export async function getUsageStats(period = "all") {
       stats.totalEstimatedTokenRequests += day.estimatedTokenRequests || 0;
       stats.failedAttempts += day.failedAttempts || 0;
       stats.cancelledAttempts += day.cancelledAttempts || 0;
-      stats.extraAttempts += day.extraAttempts || 0;
-      stats.retriedRequests += day.retriedRequests || 0;
-      stats.retryMeasuredRecords += day.retryMeasuredRecords || 0;
 
       for (const [prov, p] of Object.entries(day.byProvider || {})) {
         if (!stats.byProvider[prov]) stats.byProvider[prov] = { requests: 0, promptTokens: 0, completionTokens: 0, cachedTokens: 0, cost: 0 };
@@ -628,7 +618,7 @@ export async function getUsageStats(period = "all") {
       cutoff = new Date(Date.now() - PERIOD_MS["24h"]).toISOString();
     }
     const filtered = db.all(
-      `SELECT timestamp, provider, model, connectionId, apiKey, endpoint, promptTokens, completionTokens, cost, tokens, status, meta FROM usageHistory WHERE timestamp >= ?`,
+      `SELECT timestamp, provider, model, connectionId, apiKey, endpoint, promptTokens, completionTokens, cost, tokens, status FROM usageHistory WHERE timestamp >= ?`,
       [cutoff]
     );
 
@@ -649,12 +639,6 @@ export async function getUsageStats(period = "all") {
       stats.totalEstimatedTokenRequests += tokens.estimated ? 1 : 0;
       if (r.status === "cancelled") stats.cancelledAttempts++;
       else if (r.status && !["ok", "success"].includes(r.status)) stats.failedAttempts++;
-      const retryMeta = parseJson(r.meta, {}) || {};
-      if (Number.isSafeInteger(retryMeta.retryCount) && retryMeta.retryCount >= 0) {
-        stats.extraAttempts += retryMeta.retryCount;
-        stats.retriedRequests += retryMeta.retriedRequest === true ? 1 : 0;
-        stats.retryMeasuredRecords++;
-      }
 
       if (!stats.byProvider[r.provider]) stats.byProvider[r.provider] = { requests: 0, promptTokens: 0, completionTokens: 0, cachedTokens: 0, cost: 0 };
       stats.byProvider[r.provider].requests++;
