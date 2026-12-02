@@ -23,6 +23,28 @@ describe("stream startup safety", () => {
     await reader.cancel();
   });
 
+  it.each([false, true])("ignores non-data startup frames before overload (split=%s)", async (split) => {
+    const heartbeat = ": keep-alive\r\n\r\nid: 3\n\nretry: 1000\n\n";
+    const chunks = split ? [heartbeat.slice(0, 15), heartbeat.slice(15), overloaded] : [heartbeat + overloaded];
+    const body = new ReadableStream({ start(controller) {
+      for (const chunk of chunks) controller.enqueue(enc.encode(chunk));
+      controller.close();
+    } });
+    const executor = new CodexExecutor();
+    const send = vi.spyOn(BaseExecutor.prototype, "execute").mockResolvedValue({ response: new Response(body) });
+    const result = await executor.execute({ body: {}, signal: new AbortController().signal, log });
+    expect(result.response.status).toBe(503);
+    expect(result.replaySafe).toBe(true);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserves heartbeat bytes and never replays after the first data event", async () => {
+    const text = ": keep-alive\n\n" + created + overloaded;
+    const peek = await new CodexExecutor()._peekSseTransientError(reply(text));
+    expect(peek.matched).toBeNull();
+    expect(await new Response(peek.replacementBody).text()).toBe(text);
+  });
+
   it("does not confuse normal content with a retryable error", async () => {
     const text = event("response.output_text.delta", { type: "response.output_text.delta", delta: "server_is_overloaded" });
     const peek = await new CodexExecutor()._peekSseTransientError(reply(text));

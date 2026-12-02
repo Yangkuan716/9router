@@ -322,6 +322,8 @@ export class CodexExecutor extends BaseExecutor {
     const decoder = new TextDecoder();
     const chunks = [];
     let text = "";
+    let frameStart = 0;
+    const boundary = /\r?\n\r?\n/g;
     const abort = () => { reader.cancel(signal.reason).catch(() => {}); };
     if (signal?.aborted) abort();
     else signal?.addEventListener("abort", abort, { once: true });
@@ -330,21 +332,29 @@ export class CodexExecutor extends BaseExecutor {
         const { done, value } = await reader.read();
         if (signal?.aborted) throw signal.reason || new DOMException("Request aborted", "AbortError");
         if (done) {
-          const failure = classifyStartupFrame(text);
+          const failure = classifyStartupFrame(text.slice(frameStart));
           if (failure) { reader.releaseLock(); return { ...failure, replacementBody: null }; }
           break;
         }
         chunks.push(value);
         text += decoder.decode(value, { stream: true });
-        const boundary = text.match(/\r?\n\r?\n/);
-        if (!boundary) continue;
-        const failure = classifyStartupFrame(text.slice(0, boundary.index));
-        if (failure) {
-          await reader.cancel();
-          reader.releaseLock();
-          return { ...failure, replacementBody: null };
+        boundary.lastIndex = frameStart;
+        let match;
+        let sawData = false;
+        while ((match = boundary.exec(text))) {
+          const frame = text.slice(frameStart, match.index);
+          frameStart = boundary.lastIndex;
+          if (!/^data:/m.test(frame)) continue; // SSE comments, id, retry, or heartbeat without data
+          sawData = true;
+          const failure = classifyStartupFrame(frame);
+          if (failure) {
+            await reader.cancel();
+            reader.releaseLock();
+            return { ...failure, replacementBody: null };
+          }
+          break;
         }
-        break;
+        if (sawData) break;
       }
     } catch (error) {
       await reader.cancel(error).catch(() => {});
