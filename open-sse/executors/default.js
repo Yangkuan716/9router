@@ -1,7 +1,7 @@
 import { BaseExecutor } from "./base.js";
 import { randomUUID } from "node:crypto";
 import { PROVIDERS, PROVIDER_OAUTH } from "../config/providers.js";
-import { ANTHROPIC_API_VERSION, OPENAI_COMPAT_BASE, ANTHROPIC_COMPAT_BASE, selectAnthropicBeta, mergeAnthropicBeta } from "../providers/shared.js";
+import { ANTHROPIC_API_VERSION, ANTHROPIC_COMPAT_BASE, selectAnthropicBeta, mergeAnthropicBeta } from "../providers/shared.js";
 import { resolveOpenAICompatibleApiType } from "../services/provider.js";
 import { OAUTH_ENDPOINTS, buildKimiHeaders, NOUS_ATTRIBUTION } from "../config/appConstants.js";
 import { buildClineHeaders } from "../shared/clineAuth.js";
@@ -109,9 +109,16 @@ export class DefaultExecutor extends BaseExecutor {
   }
 
   transformRequest(model, body, stream, credentials) {
-    let transformed = this.applyJsonSchemaFallback(this.applyNousAttribution(model, body, stream, credentials));
+    let transformed = this.applyNousAttribution(model, body, stream, credentials);
+    if (this.provider?.startsWith?.("openai-compatible-") &&
+      resolveOpenAICompatibleApiType(this.provider, credentials) !== "responses") {
+      transformed = this.applyJsonSchemaFallback(transformed);
+    }
 
     if (transformed && typeof transformed === "object") {
+      if (this.provider === "openai" && stream === true && transformed.stream !== true) {
+        transformed = { ...transformed, stream: true };
+      }
       // OpenAI-compatible upstreams (NVIDIA NIM, DeepSeek) reject `stream_options` on
       // non-streaming requests with 400 "Stream options can only be defined when stream=True".
       if (stream !== true && transformed.stream_options !== undefined && transformed.stream !== true) {
@@ -153,7 +160,6 @@ export class DefaultExecutor extends BaseExecutor {
 
   // Fallback json_schema → json_object for openai-compatible providers without native Structured Output.
   applyJsonSchemaFallback(body) {
-    if (!this.provider?.startsWith?.("openai-compatible-")) return body;
     const rf = body?.response_format;
     if (rf?.type !== "json_schema" || !rf.json_schema?.schema) return body;
 
@@ -178,10 +184,7 @@ export class DefaultExecutor extends BaseExecutor {
       return rt.urlSuffix ? `${rt.baseUrl}${rt.urlSuffix}` : rt.baseUrl;
     }
     if (this.provider?.startsWith?.("openai-compatible-")) {
-      const baseUrl = credentials?.providerSpecificData?.baseUrl || OPENAI_COMPAT_BASE;
-      const normalized = baseUrl.replace(/\/$/, "");
-      const path = resolveOpenAICompatibleApiType(this.provider, credentials) === "responses" ? "/responses" : "/chat/completions";
-      return `${normalized}${path}`;
+      return super.buildUrl(model, stream, urlIndex, credentials);
     }
     if (this.provider?.startsWith?.("anthropic-compatible-")) {
       const baseUrl = credentials?.providerSpecificData?.baseUrl || ANTHROPIC_COMPAT_BASE;

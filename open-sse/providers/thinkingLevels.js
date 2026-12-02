@@ -129,7 +129,7 @@ export function getThinkingLevels(provider, model) {
     (!entry.provider || entry.provider === normalizedProvider) && matchPattern(entry.pattern, model)
   );
   let levels = modelLevels || hit?.levels
-    || (isOpenAICompatibleNode(normalizedProvider) && OPENAI_MAX_EFFORT_MODEL.test(baseId) ? CODEX_GPT_5_6_LEVELS : null)
+    || ((normalizedProvider === "openai" || isOpenAICompatibleNode(normalizedProvider)) && OPENAI_MAX_EFFORT_MODEL.test(baseId) ? CODEX_GPT_5_6_LEVELS : null)
     || FORMAT_LEVELS[caps.thinkingFormat] || L.base;
   if (caps.thinkingCanDisable === false) levels = levels.filter((l) => l !== "none");
   return levels;
