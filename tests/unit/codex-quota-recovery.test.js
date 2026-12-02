@@ -56,7 +56,7 @@ describe("Codex quota recovery", () => {
     const parsed = await parse("usage_limit_reached");
     expect(parsed.resetsAtMs).toBe(resetsAt * 1000);
     await markAccountUnavailable(connection.id, 429, "quota", "codex", model, parsed.resetsAtMs, { ...parsed.codexQuota, accountId });
-    expect(Date.parse(connection[lock])).toBeCloseTo(resetsAt * 1000, -2);
+    expect(Date.parse(connection[lock])).toBe(resetsAt * 1000);
     expect(connection[proof]).toMatchObject({ pool: "normal", accountId });
   });
 

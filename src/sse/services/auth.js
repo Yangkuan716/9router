@@ -274,14 +274,15 @@ export async function markAccountUnavailable(connectionId, status, errorText, pr
 
   // Provider-specific precise cooldown (e.g. codex usage_limit_reached resets_at) overrides backoff
   let shouldFallback, cooldownMs, newBackoffLevel;
+  let preciseResetAt;
   if (githubResetAtMs) {
     shouldFallback = true;
     cooldownMs = githubResetAtMs - Date.now();
     newBackoffLevel = 0;
   } else if (resetsAtMs && resetsAtMs > Date.now()) {
     shouldFallback = true;
-    cooldownMs = (resolveProviderId(provider) === "antigravity" || codexQuota)
-      ? resetsAtMs - Date.now()
+    if (resolveProviderId(provider) === "antigravity" || codexQuota) preciseResetAt = resetsAtMs;
+    cooldownMs = preciseResetAt ? resetsAtMs - Date.now()
       : Math.min(resetsAtMs - Date.now(), MAX_RATE_LIMIT_COOLDOWN_MS);
     newBackoffLevel = 0;
   } else {
@@ -293,6 +294,7 @@ export async function markAccountUnavailable(connectionId, status, errorText, pr
   const lockUpdate = buildModelLockUpdate(githubResetAtMs ? null : model, cooldownMs);
 
   const lockKey = Object.keys(lockUpdate)[0];
+  if (preciseResetAt) lockUpdate[lockKey] = new Date(preciseResetAt).toISOString();
   const errorAt = new Date().toISOString();
   const patch = {
     ...lockUpdate,

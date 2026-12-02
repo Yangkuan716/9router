@@ -5,13 +5,14 @@ const mocks = vi.hoisted(() => ({
   getProviderConnectionById: vi.fn(),
   resolveConnectionProxyConfig: vi.fn(),
   checkAndRefreshToken: vi.fn(),
+  recheckCodexQuota: vi.fn(),
 }));
 
 vi.mock("../../open-sse/utils/proxyFetch.js", () => ({ proxyAwareFetch: mocks.proxyAwareFetch }));
 vi.mock("open-sse/index.js", () => ({}));
 vi.mock("@/lib/localDb", () => ({ getProviderConnectionById: mocks.getProviderConnectionById }));
 vi.mock("@/lib/network/connectionProxy", () => ({ resolveConnectionProxyConfig: mocks.resolveConnectionProxyConfig }));
-vi.mock("@/sse/services/codexQuota.js", () => ({ recheckCodexQuota: vi.fn() }));
+vi.mock("@/sse/services/codexQuota.js", () => ({ recheckCodexQuota: mocks.recheckCodexQuota }));
 vi.mock("@/sse/services/tokenRefresh.js", () => ({ checkAndRefreshToken: mocks.checkAndRefreshToken }));
 
 import { GET, POST } from "../../src/app/api/usage/[connectionId]/codex-reset-credits/route.js";
@@ -34,7 +35,7 @@ describe("Codex reset credits", () => {
   beforeEach(() => {
     vi.resetAllMocks();
     mocks.getProviderConnectionById.mockResolvedValue({
-      id: "conn_1", provider: "codex", authType: "oauth", accessToken: "old-token",
+      id: "conn_1", provider: "codex", isActive: true, authType: "oauth", accessToken: "old-token",
       refreshToken: "test-refresh-token", providerSpecificData: { chatgptAccountId: crypto.randomUUID() },
     });
     mocks.resolveConnectionProxyConfig.mockResolvedValue({ connectionProxyEnabled: true, connectionProxyUrl: "http://proxy.local" });
@@ -72,6 +73,7 @@ describe("Codex reset credits", () => {
     expect(response.status).toBe(200);
     const payload = await response.json();
     expect(payload).toMatchObject({ reset: true, windows_reset: 2 });
+    expect(mocks.recheckCodexQuota).toHaveBeenCalledWith(expect.objectContaining({ id: "conn_1" }), { afterReset: true });
     expect(calls("POST")).toHaveLength(2);
     const [first, second] = calls("POST");
     expect(first[1]).toMatchObject({ noReplay: true, redirect: "error" });
