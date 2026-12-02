@@ -664,8 +664,8 @@ Seamless translation between formats:
 ### 📝 Request Logging
 
 - Request details retain status, latency, and token counts; request and response content is not stored.
-- `ENABLE_REQUEST_LOGS=true` writes metadata-only stage diagnostics under `logs/`. New diagnostic sessions are limited to 200 and seven days, pruned when a new session starts.
-- Request-detail records are limited to 2,000 and seven days; expired records are removed on write or read. Existing legacy files in `logs/` are not automatically removed.
+- Automatic per-request filesystem diagnostics are retired in this fork. `ENABLE_REQUEST_LOGS` controls SQLite request details using the existing override rules.
+- Request details use the configured record-count limit. Reads never delete records, and legacy files are not automatically removed. The manual Translator tool is unchanged.
 
 ### 💾 Cloud Sync
 
@@ -1337,7 +1337,7 @@ docker pull decolua/9router:latest   # update to latest
 | `NEXT_PUBLIC_CLOUD_URL`                              | `https://9router.com`                    | Backward-compatible/public cloud URL (prefer `CLOUD_URL` for server runtime)        |
 | `API_KEY_SECRET`                                     | `endpoint-proxy-api-key-secret`          | HMAC secret for generated API keys                                                  |
 | `MACHINE_ID_SALT`                                    | `endpoint-proxy-salt`                    | Salt for stable machine ID hashing                                                  |
-| `ENABLE_REQUEST_LOGS`                                | `false`                                  | Enables metadata-only diagnostics under `logs/`                                         |
+| `ENABLE_REQUEST_LOGS`                                | `false`                                  | Overrides SQLite request-detail logging                                         |
 | `AUTH_COOKIE_SECURE`                                 | `false`                                  | Force `Secure` auth cookie (set `true` behind HTTPS reverse proxy)                  |
 | `REQUIRE_API_KEY`                                    | `false`                                  | Enforce Bearer API key on `/v1/*` routes (recommended for internet-exposed deploys) |
 | `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY` | empty                                    | Optional outbound proxy for upstream provider calls                                 |
@@ -1354,7 +1354,7 @@ Notes:
 
 - Main app state: `${DATA_DIR}/db/data.sqlite` (SQLite — providers, combos, aliases, keys, settings, usage history)
 - Auto backups: `${DATA_DIR}/db/backups/`
-- Optional request/translator logs: `<repo>/logs/...` when `ENABLE_REQUEST_LOGS=true`
+- Automatic request details: SQLite metadata. Manual Translator tool: its existing `logs/translator/` directory.
 - Both `${DATA_DIR}` and `~/.9router` resolve to the same location in a Docker container — the symlink `/root/.9router -> /app/data` is created at build time.
 
 </details>
@@ -1471,9 +1471,9 @@ Notes:
 - Check `INITIAL_PASSWORD` in `.env`
 - If unset, fallback password is `123456`
 
-**No request logs under `logs/`**
+**No request details in Dashboard**
 
-- Set `ENABLE_REQUEST_LOGS=true`
+- Enable Observability, or set `ENABLE_REQUEST_LOGS=true` to override that setting. Automatic filesystem diagnostics are retired in the maintenance fork.
 
 ---
 

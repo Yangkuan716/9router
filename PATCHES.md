@@ -12,7 +12,7 @@
 | F04 | `e7f239a8` 修复 Responses MCP namespace 在非原生转换中的展开与还原。工具别名按请求分配，保留工具调用 ID、参数和多轮关联。保留 Responses Lite 的串行限制。 | [#5883](https://github.com/decolua/9router/issues/5883)、[#5885](https://github.com/decolua/9router/pull/5885)、[#5799](https://github.com/decolua/9router/pull/5799) 均开放。 | `openai-responses-namespace-roundtrip.test.js`、`openai-wire-integration.test.js`、`codex-gpt6-lite.test.js`。官方实现通过三种返回路径、工具重名、跨轮调用和 Lite 回归时退休。 |
 | F05 | `bee39f3c`, `54e8a249`、`bad9b207`、`0062d459`, `51675fb9` 尽早交付 SSE 启动事件。仅在 Codex、OpenAI 和 OpenAI 兼容节点路径上限制重放，只对可确认尚未执行的失败交给路由处理；其他供应商保留上游恢复行为。记录取消并将结果未知的受保护请求失败交回客户端。参数类 400 由请求承担。 | [#5923](https://github.com/decolua/9router/issues/5923)、[#5926](https://github.com/decolua/9router/pull/5926) 均开放。 | `chat-replay-safety.test.js`、`combo-empty-failover.test.js`、`account-fallback-4xx.test.js`。官方实现通过首事件、启动过载、取消、未知结果和禁止重放测试时退休。 |
 | F06 | `3fb42148`, `971cd034`、`d45dfa0e` 通过 Next instrumentation 启动后台服务。standalone 入口在关闭监听并等待连接结束后清理后台任务和 SQLite。 | [#5829](https://github.com/decolua/9router/pull/5829) 开放。 | `app-lifecycle.test.js` 及 standalone API-only 冷启动和停止测试。官方实现通过构建期、API-only、重复初始化及退出回归时退休。 |
-| F07 | `3ed52a10`, `446b3549`, `51675fb9` 更新可核实费率，在适用模型上处理长上下文费率，并按供应商 Token 语义归一化用量。明确标注未知成本和 API 等价估算。保存有限的尝试状态、重试、耗时和诊断元数据。 | [OpenAI 价格](https://developers.openai.com/api/docs/pricing)、[Sol 长上下文费率](https://developers.openai.com/api/docs/models/gpt-6.2-sol)、[Gemini Token](https://ai.google.dev/gemini-api/docs/generate-content/tokens)、[Gemini 价格](https://ai.google.dev/gemini-api/docs/pricing)。 | `usage-billing-safety.test.js`、`usage-privacy.test.js`、`cached-token-usage.test.js`。官方实现通过账单公式、未知值显示、真实及估计 Token、错误和重试元数据、日志脱敏回归时退休。 |
+| F07 | `3ed52a10`, `446b3549`, `51675fb9`, `68d6c7bf` 更新可核实费率，在适用模型上处理长上下文费率，并按供应商 Token 语义归一化用量。明确标注未知成本和 API 等价估算。保存有限的执行状态、耗时和诊断元数据。 | [OpenAI 价格](https://developers.openai.com/api/docs/pricing)、[Sol 长上下文费率](https://developers.openai.com/api/docs/models/gpt-6.2-sol)、[Gemini Token](https://ai.google.dev/gemini-api/docs/generate-content/tokens)、[Gemini 价格](https://ai.google.dev/gemini-api/docs/pricing)。 | `usage-billing-safety.test.js`、`usage-privacy.test.js`、`cached-token-usage.test.js`。官方实现通过账单公式、未知值显示、真实及估计 Token、错误状态、执行记录及日志脱敏回归时退休。 |
 
 ## 跟随上游版本
 
@@ -28,6 +28,6 @@
 
 维护范围以实际 Codex、OpenAI 官方及兼容节点需求为主：其他供应商沿用上游执行与故障恢复机制，不因社区问题自动扩大补丁范围。未知执行结果与已开始交付的受保护请求不重放。明确的 HTTP 200 JSON 错误在这些路径上按失败处理，不清除账户健康状态。额度复查优先选择最久未复查的合格账户，复用现有限频时间，不新增队列；原兑换幂等返回 `already_redeemed` 时按已完成处理。
 
-新增请求记录仅统计额外执行器派发次数和首次发生重试的逻辑路由，退休旧累计重试序号与重复聚合字段；未测量记录明确标记。费用使用标准 API 估算，不维护促销时间表或供应商完整账单规则；特殊费率由既有价格覆盖机制处理。
+退休精细重试计数及跨路由统计状态，保留每条执行记录、请求状态、延迟、Token 和 API 等价成本。费用使用标准 API 估算，不维护促销时间表或供应商完整账单规则；特殊费率由既有价格覆盖机制处理。
 
-诊断日志只保存有限元数据。既有详细记录保留原值，读取路径屏蔽请求与响应内容。成本统计使用可核实的公开标准费率，实际供应商账单可能包含处理档位、缓存留存、工具或其他费用。Codex 订阅额度由 Codex 用量接口单独管理。
+自动请求文件诊断已退休，保留上游调用接口但不生成或清理日志目录。请求详情仅保存有限元数据，沿用官方记录数量配置；读取不触发删除，历史详情内容仍被屏蔽。ENABLE_REQUEST_LOGS 仍按既有优先级控制 SQLite 请求详情。手动 Translator 工具不变。 上游多语言文档中有关自动请求文件日志的说明不适用于本维护分支。成本统计使用可核实的公开标准费率，实际供应商账单可能包含处理档位、缓存留存、工具或其他费用。Codex 订阅额度由 Codex 用量接口单独管理。
