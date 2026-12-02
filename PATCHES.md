@@ -1,0 +1,27 @@
+# 9Router 维护补丁
+
+上游为 `decolua/9router`，通过 `upstream` 读取。个人 Fork 为 `Yangkuan716/9router`，通过 `origin` 发布。正式维护分支为 `maintenance`。
+
+当前基线为 Git 标签 `v0.5.123`，提交 `5ae63d22847e07042e235b40e1d926b65e509013`。2026-12-02 核对时，npm `latest` 为 0.5.123，包元数据的 `gitHead` 为 `6b8b7ceb9f8809b6df73a4c3bf4d6c98295cd734`。GitHub 的 Latest Release 指针仍指向较旧的 `v0.5.35`，本轮以官方最高稳定标签和 npm 版本为基线依据。
+
+| 编号 | 缺陷与补丁 | 上游依据及状态 | 主要回归测试与退休条件 |
+| --- | --- | --- | --- |
+| F01 | `f5602cde` 保留卡 ID、适用类型、状态及到期时间。人工确认绑定账户和目标卡，按同一请求 ID 兑换，先记录操作再发请求。结果不明时以原卡的上游状态对账。 | [OpenAI Codex 后端客户端](https://github.com/openai/codex/blob/main/codex-rs/backend-client/src/client/rate_limit_resets.rs) 支持指定 `credit_id` 的兑换。 | `codex-reset-credits.test.js`。官方实现通过并发、重复提交、401 刷新、未知结果和禁止替换卡的回归时退休。 |
+| F02 | `1ebc5bda`、`a5b5702e` 将账号和额度池绑定到有来源的锁。额度复核在选择互斥锁外进行，合并并行查询，限制频率，并在数据库事务内核对锁版本。可信的 Codex 恢复时间按原值保存。 | [#4305](https://github.com/decolua/9router/pull/4305)、[#4935](https://github.com/decolua/9router/pull/4935)、[#5914](https://github.com/decolua/9router/issues/5914) 均开放。已审查[社区源码补丁](https://github.com/sparkling/ruflo-source-patch/commit/6e64161356aa49c6ce0eeb1f1984c665f1d04714)。 | `codex-quota-recovery.test.js`、`codex-reset-credits.test.js`。官方实现通过内外部恢复、历史锁隔离、严格快照、锁更新竞争和并行选择测试时退休。 |
+| F03 | `caf44f45` 按请求协议选择 OpenAI 官方端点，Responses 用嵌套推理字段，Chat 使用原生字段。兼容节点规范化路径。增加经官方文档核实的 GPT-6.2 Sol 与 Astra API 目录。 | [#5669](https://github.com/decolua/9router/pull/5669)、[#3183](https://github.com/decolua/9router/pull/3183)、[#3154](https://github.com/decolua/9router/issues/3154) 均开放。[OpenAI 模型文档](https://developers.openai.com/api/docs/models/gpt-6.2-sol)。 | `openai-native-wire.test.js`、`thinking-budget-max-level.test.js`、`thinking-unified.test.js`。官方实现通过严格原生端点、参数保真和兼容节点 URL 回归时退休。 |
+| F04 | `e7f239a8` 修复 Responses MCP namespace 在非原生转换中的展开与还原。工具别名按请求分配，保留工具调用 ID、参数和多轮关联。保留 Responses Lite 的串行限制。 | [#5883](https://github.com/decolua/9router/issues/5883)、[#5885](https://github.com/decolua/9router/pull/5885)、[#5799](https://github.com/decolua/9router/pull/5799) 均开放。 | `openai-responses-namespace-roundtrip.test.js`、`openai-wire-integration.test.js`、`codex-gpt6-lite.test.js`。官方实现通过三种返回路径、工具重名、跨轮调用和 Lite 回归时退休。 |
+| F05 | `bee39f3c`、`bad9b207`、`0062d459` 尽早交付 SSE 启动事件。只对可确认尚未执行的失败交给路由处理，记录取消并将结果未知的失败交回客户端。参数类 400 由请求承担。 | [#5923](https://github.com/decolua/9router/issues/5923)、[#5926](https://github.com/decolua/9router/pull/5926) 均开放。 | `chat-replay-safety.test.js`、`combo-empty-failover.test.js`、`account-fallback-4xx.test.js`。官方实现通过首事件、启动过载、取消、未知结果和禁止重放测试时退休。 |
+| F06 | `3fb42148`、`d45dfa0e` 通过 Next instrumentation 启动后台服务。standalone 入口在关闭监听并等待连接结束后清理后台任务和 SQLite。 | [#5829](https://github.com/decolua/9router/pull/5829) 开放。 | `app-lifecycle.test.js` 及 standalone API-only 冷启动和停止测试。官方实现通过构建期、API-only、重复初始化及退出回归时退休。 |
+| F07 | `3ed52a10` 更新可核实费率，在适用模型上处理长上下文费率，并按供应商 Token 语义归一化用量。明确标注未知成本和 API 等价估算。保存有限的尝试状态、重试、耗时和诊断元数据。 | [OpenAI 价格](https://developers.openai.com/api/docs/pricing)、[Sol 长上下文费率](https://developers.openai.com/api/docs/models/gpt-6.2-sol)、[Gemini Token](https://ai.google.dev/gemini-api/docs/generate-content/tokens)、[Gemini 价格](https://ai.google.dev/gemini-api/docs/pricing)。 | `usage-billing-safety.test.js`、`usage-privacy.test.js`、`cached-token-usage.test.js`。官方实现通过账单公式、未知值显示、真实及估计 Token、错误和重试元数据、日志脱敏回归时退休。 |
+
+## 跟随上游版本
+
+1. 获取上游标签和稳定版本，核对 npm 版本、标签 SHA 与更新日志。从新标签创建 `upgrade/vX.Y.Z` 临时分支。
+2. 逐项读取本表的上游代码和回归测试。若官方行为已等价，直接在新基线验证并记录补丁退休。仍存在缺陷时，只移植必要提交并更新测试与表中的 SHA。
+3. 使用隔离数据目录和模拟上游运行定向测试、主要单元测试及 standalone 构建。遇到套件失败时，同条件复跑上游基线，区分固有失败和候选回归。
+4. 验证 API-only 启动、正常停止与重启，再把升级分支集成到 `maintenance`。保留上个已验收 SHA 供比较和回滚。生产切换是独立工单。
+5. Fork Actions 保持关闭。候选通过本地验证后发布到 `origin/maintenance`，仅发布已核对的提交。
+
+`codex-reset-credits` 的 POST 使用同一连接 GET 返回的 `account` 和 `nextCredit.id`，提交体字段为 `account`、`creditId`。如果兑换结果未知且上游列表仍显示原卡可用、缺失原卡或未提供终态，服务保留 pending 并阻止该账户的新兑换。账户可通过列表状态继续核实。现有无来源证明的额度锁按原到期时间处理。
+
+诊断日志只保存有限元数据。既有详细记录保留原值，读取路径屏蔽请求与响应内容。成本统计使用可核实的公开标准费率，实际供应商账单可能包含处理档位、缓存留存、工具或其他费用。Codex 订阅额度由 Codex 用量接口单独管理。
