@@ -105,3 +105,21 @@ describe("BaseExecutor.execute — computeRetryDelay hook veto", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("chat requests with noReplay", () => {
+  it.each([502, 503, 429])("returns HTTP %s without trying another request", async (status) => {
+    const ex = makeExec({ baseUrls: ["https://a/api", "https://b/api"], retry: { [status]: { attempts: 3, delayMs: 0 } } });
+    fetchMock.mockResolvedValue(res(status));
+    const out = await ex.execute({ model: "m", body: {}, stream: true, credentials: creds, noReplay: true });
+    expect(out.response.status).toBe(status);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][1].noReplay).toBe(true);
+  });
+
+  it("does not repeat an unknown network failure", async () => {
+    const ex = makeExec({ baseUrls: ["https://a/api", "https://b/api"], retry: { 502: { attempts: 3, delayMs: 0 } } });
+    fetchMock.mockImplementationOnce(async () => { throw new Error("socket reset"); });
+    await expect(ex.execute({ model: "m", body: {}, stream: true, credentials: creds, noReplay: true })).rejects.toThrow("socket reset");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});

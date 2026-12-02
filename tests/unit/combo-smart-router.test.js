@@ -1,3 +1,4 @@
+import { markExecutionNotStarted } from "../../open-sse/utils/replaySafety.js";
 import { describe, it, expect, beforeEach, vi } from "vitest";
 
 import {
@@ -235,7 +236,7 @@ describe("System One Smart Combo Router", () => {
       const handleSingleModel = vi.fn(async (_body, model) => {
         calls.push(model);
         if (model === "ds/deepseek-v4") {
-          return errResponse(503, "Service Unavailable");
+          return markExecutionNotStarted(errResponse(503, "Service Unavailable"));
         }
         return okResponse(`Answer from ${model}`);
       });

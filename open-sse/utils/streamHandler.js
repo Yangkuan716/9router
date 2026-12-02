@@ -15,7 +15,7 @@ function getTimeString() {
  * @param {string} options.provider - Provider name
  * @param {string} options.model - Model name
  */
-export function createStreamController({ onDisconnect, onError, log, provider, model, reqTag = "" } = {}) {
+export function createStreamController({ onDisconnect, onError, log, provider, model, reqTag = "", signal } = {}) {
   const abortController = new AbortController();
   const startTime = Date.now();
   let disconnected = false;
@@ -31,7 +31,7 @@ export function createStreamController({ onDisconnect, onError, log, provider, m
   };
 
   return {
-    signal: abortController.signal,
+    signal: signal ? AbortSignal.any([signal, abortController.signal]) : abortController.signal,
     startTime,
 
     isConnected: () => !disconnected,
@@ -45,10 +45,7 @@ export function createStreamController({ onDisconnect, onError, log, provider, m
       // socket on every completed request. "📊 done" is the authoritative outcome line.
       dbg("CTRL", `${provider}/${model} | disconnect=${reason} | dur=${Date.now() - startTime}ms`);
 
-      // Delay abort to allow cleanup
-      abortTimeout = setTimeout(() => {
-        abortController.abort();
-      }, 500);
+      abortController.abort();
 
       onDisconnect?.({ reason, duration: Date.now() - startTime });
     },
@@ -170,8 +167,8 @@ export function createDisconnectAwareStream(transformStream, streamController, o
 
     cancel(reason) {
       streamController.handleDisconnect(reason || "cancelled");
-      reader.cancel();
-      writer.abort();
+      reader.cancel(reason).catch(() => {});
+      writer.abort(reason).catch(() => {});
     }
   });
 }

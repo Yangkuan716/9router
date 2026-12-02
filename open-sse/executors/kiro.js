@@ -418,6 +418,7 @@ export class KiroExecutor extends BaseExecutor {
             return fallbackResult;
           }
         } catch (err) {
+          if (args.noReplay || args.signal?.aborted) throw err;
           args.log?.error?.("KIRO", `CreateResponse fallback failed: ${err && err.message || err}`);
         }
       }
@@ -451,12 +452,12 @@ export class KiroExecutor extends BaseExecutor {
         method: "POST",
         headers,
         body: JSON.stringify(crBody),
-        signal
+        signal, noReplay: args.noReplay
       }, proxyOptions);
 
       // Kiro upstream enforces a strict 1-concurrent-request window. If rapid sequential
       // or parallel requests hit /v1/responses, retry once after 1500ms backoff to absorb it.
-      if (response.status === 429 && !signal?.aborted) {
+      if (!args.noReplay && response.status === 429 && !signal?.aborted) {
         log?.warn?.("KIRO", "CreateResponse received 429, waiting 1500ms before retry...");
         await new Promise((resolve) => setTimeout(resolve, 1500));
         if (!signal?.aborted) {
@@ -470,6 +471,7 @@ export class KiroExecutor extends BaseExecutor {
       }
     } catch (err) {
       log?.error?.("KIRO", `CreateResponse network failure: ${err && err.message || err}`);
+      if (args.noReplay || signal?.aborted) throw err;
       return null;
     }
 
@@ -562,6 +564,7 @@ export class KiroExecutor extends BaseExecutor {
       "initial"
     );
     if (first.kind === "complete") return first.bytes;
+    if (args.noReplay) return this.integrityFailureSSE(first);
     if (first.kind === "terminal_stop" || first.kind === "upstream_error") {
       return this.integrityFailureSSE(first);
     }

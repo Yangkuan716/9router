@@ -660,7 +660,7 @@ export class QoderExecutor extends BaseExecutor {
   //   - body encoded with QoderEncodeBody before signing
   //   - COSY headers built from the *encoded* body bytes
   //   - response stream re-wrapped from {statusCodeValue, body} to OpenAI SSE
-  async execute({ model, body, stream, credentials, signal, log, proxyOptions = null }) {
+  async execute({ model, body, stream, credentials, signal, log, proxyOptions = null, noReplay = false }) {
     // PAT (pt-...) → exchange for short-lived job token + resolve userId so
     // downstream COSY signing + catalog fetch work. Device tokens (dt-...) and
     // job tokens (jt-...) skip this and are used directly.
@@ -802,7 +802,7 @@ export class QoderExecutor extends BaseExecutor {
       try {
         response = await proxyAwareFetch(
           url,
-          { method: "POST", headers: attemptHeadersFull, body: attemptEncoded, signal: mergedSignal },
+          { method: "POST", headers: attemptHeadersFull, body: attemptEncoded, signal: mergedSignal, noReplay },
           // A failed proxy request may already have reached Qoder. Replaying
           // the same COSY signature directly reuses its requestId and returns
           // 403/code 103. Let the caller retry through execute() with fresh signing.
