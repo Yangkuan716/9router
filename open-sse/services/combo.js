@@ -4,7 +4,7 @@
 
 import { checkFallbackError, formatRetryAfter } from "./accountFallback.js";
 import { errorResponse, unavailableResponse } from "../utils/error.js";
-import { executionNotStarted, isRejectedBeforeExecution } from "../utils/replaySafety.js";
+import { executionUnknown, executionNotStarted, isRejectedBeforeExecution } from "../utils/replaySafety.js";
 import { getCapabilitiesForModel } from "../providers/capabilities.js";
 import { parseModel } from "./model.js";
 import { extractTextContent } from "../translator/formats/gemini.js";
@@ -462,7 +462,7 @@ export async function handleComboChat({
       
       // A successful response has already started generation, even if its body is empty.
       if (result.ok) return result;
-      if (!executionNotStarted(result) && !isRejectedBeforeExecution(result.status)) {
+      if (executionUnknown(result) || (!executionNotStarted(result) && !isRejectedBeforeExecution(result.status))) {
         log.warn("COMBO", `Model ${modelStr} failed with unknown execution state; returning error`);
         return result;
       }

@@ -89,12 +89,12 @@ beforeEach(() => {
     },
   };
   mocks.getProviderCredentials.mockResolvedValue(null);
-  // model-a always fails upstream (500), so a combo of [model-a, model-b] only
+  // model-a is rejected by the upstream quota check (429), so a combo of [model-a, model-b] only
   // succeeds by failing over to model-b.
   mocks.handleChatCore.mockImplementation(async ({ modelInfo }) => (modelInfo.model === "model-a"
     ? {
-      success: false, status: 500, error: "upstream error",
-      response: new Response(JSON.stringify({ error: { message: "upstream error" } }), { status: 500, headers: { "Content-Type": "application/json" } }),
+      success: false, replaySafe: true, status: 429, error: "upstream quota",
+      response: new Response(JSON.stringify({ error: { message: "upstream quota" } }), { status: 429, headers: { "Content-Type": "application/json" } }),
     }
     : { success: true, response: sse([ROLE, CONTENT(`from-${modelInfo.model}`), DONE]) }));
 });
@@ -102,13 +102,17 @@ beforeEach(() => {
 const chat = (model, k) => handleChat(post("/v1/chat/completions", { model, stream: true, messages: [{ role: "user", content: "hi" }] }, k));
 
 describe("chat (/v1/chat/completions, /v1/messages, /v1/responses all use handleChat)", () => {
-  beforeEach(() => mocks.getProviderCredentials.mockResolvedValue({ connectionId: "conn", connectionName: "mock" }));
+  beforeEach(() => {
+    mocks.getProviderCredentials.mockImplementation(async (_provider, excluded) =>
+      excluded?.has?.("conn") ? null : { connectionId: "conn", connectionName: "mock" });
+    mocks.markAccountUnavailable.mockResolvedValue({ shouldFallback: true });
+  });
 
   it("unrestricted key reaches the provider for the combo and models", async () => {
     for (const m of ["Main", "openai/model-b"]) {
       expect((await chat(m, "sk-open")).status).toBe(200);
     }
-    expect((await chat("openai/model-a", "sk-open")).status).toBe(500); // provider error, not a 403
+    expect((await chat("openai/model-a", "sk-open")).status).toBe(429); // provider rejection, not a 403
   });
   it("restricted-to-combo key: combo 200, direct member and unlisted model 403 before any credential lookup", async () => {
     expect((await chat("Main", "sk-combo")).status).toBe(200);

@@ -31,7 +31,7 @@ vi.mock("../../open-sse/utils/bypassHandler.js", () => ({
 }));
 
 vi.mock("../../open-sse/utils/streamHandler.js", () => ({
-  createStreamController: vi.fn(() => ({
+  createStreamController: vi.fn(() => ({ signal: new AbortController().signal,
     signal: undefined,
     handleComplete: vi.fn(),
     handleError: vi.fn(),

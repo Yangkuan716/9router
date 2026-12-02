@@ -43,8 +43,8 @@ describe("Command Code new models: google/gemini-4-carbon and claude-fable-5-2",
     });
   });
 
-  it("prices gemini-4 models from the gemini-4 pattern, not the generic gemini one", () => {
-    const expected = { input: 2, output: 10, cached: 0.1, reasoning: 10, cache_creation: 0.1875 };
+  it("uses the published Gemini 4 Standard rates for known models", () => {
+    const expected = { input: 4, output: 20, cached: 0.2 };
     expect(getPricingForModel("commandcode", GEMINI_4_CARBON)).toEqual(expected);
     expect(getPricingForModel("antigravity", "gemini-4-carbon-medium")).toEqual(expected);
     expect(getPricingForModel("vertex", "gemini-4-argon")).toEqual(expected);

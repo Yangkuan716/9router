@@ -1,6 +1,7 @@
 import { HTTP_STATUS, RETRY_CONFIG, DEFAULT_RETRY_CONFIG, resolveRetryEntry, FETCH_CONNECT_TIMEOUT_MS } from "../config/runtimeConfig.js";
 import { shouldRefreshCredentials } from "../services/oauthCredentialManager.js";
 import { proxyAwareFetch } from "../utils/proxyFetch.js";
+import { isRejectedBeforeExecution } from "../utils/replaySafety.js";
 import { dbg } from "../utils/debugLog.js";
 import { ANTHROPIC_API_VERSION, ANTHROPIC_COMPAT_BASE } from "../providers/shared.js";
 import { buildOpenAICompatibleUrl } from "../services/provider.js";
@@ -172,7 +173,7 @@ export class BaseExecutor {
           continue;
         }
 
-        return { response, url, headers, transformedBody };
+        return { response, url, headers, transformedBody, replaySafe: isRejectedBeforeExecution(response.status) };
       } catch (error) {
         clearTimeout(connectTimer);
         lastError = error;

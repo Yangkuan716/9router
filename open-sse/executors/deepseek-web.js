@@ -791,7 +791,7 @@ export class DeepSeekWebExecutor extends BaseExecutor {
     }
   }
 
-  async execute({ model, body, stream, credentials, signal, log }) {
+  async execute({ model, body, stream, credentials, signal, log, noReplay = false }) {
     const bodyObj = body || {};
 
     // chat.deepseek.com's web API only accepts {prompt, ref_file_ids,
@@ -912,7 +912,7 @@ export class DeepSeekWebExecutor extends BaseExecutor {
 
       // A reused session that fails is likely stale (user deleted the chat in the
       // DeepSeek UI). Drop it, create a fresh session, and retry once.
-      if (!resp.ok && persistSession && reusedSession) {
+      if (!resp.ok && persistSession && reusedSession && (!noReplay || resp.status === 404)) {
         log?.warn?.("DEEPSEEK-WEB", "Reused session failed — retrying with a fresh session");
         sessionCache.delete(userToken);
         sessionId = await createSession(accessToken, signal);
@@ -1018,6 +1018,7 @@ export class DeepSeekWebExecutor extends BaseExecutor {
           };
         };
         if (hasMalformedDeepSeekToolIntent(parsed.content, requestedTools)) {
+          if (noReplay) return repairFailed("DeepSeek emitted an invalid tool call.");
           log?.warn?.("DEEPSEEK-WEB", "Malformed tool envelope — retrying once with nonce binding");
           sessionCache.delete(userToken);
           await deleteSessionOnDeepSeek(accessToken, sessionId).catch(() => {});

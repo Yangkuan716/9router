@@ -1,4 +1,3 @@
-import { isRejectedBeforeExecution } from "../utils/replaySafety.js";
 import { detectFormat, getTargetFormat, resolveTransport } from "../services/provider.js";
 import { translateRequest } from "../translator/index.js";
 import { applyThinking, extractThinking, stripThinkingSuffix } from "../translator/concerns/thinkingUnified.js";
@@ -454,7 +453,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   }
 
   // Handle 401/403 - try token refresh (skip for noAuth providers)
-  if (!executor.noAuth && (providerResponse.status === HTTP_STATUS.UNAUTHORIZED || providerResponse.status === HTTP_STATUS.FORBIDDEN)) {
+  if (!executor.noAuth && replaySafe && providerResponse.status === HTTP_STATUS.UNAUTHORIZED && !streamController.signal.aborted) {
     try {
       // Mutate credentials after each successful refresh: rotating refresh_token
       // providers (xAI/grok-cli) issue a new RT on every refresh; without this,
@@ -467,7 +466,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
           credentials.refreshToken = result.refreshToken;
         }
         return result;
-      }, 3, log);
+      }, 1, log);
       if (newCredentials?.accessToken || newCredentials?.copilotToken) {
         if (log?.line) log.line(reqTag, "🔑", `TOKEN REFRESHED · ${provider}/${model}`);
         Object.assign(credentials, newCredentials);
@@ -530,7 +529,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
     reqLogger.logError(new Error(message), finalBody || translatedBody);
     const failure = createErrorResult(statusCode, errMsg, resetsAtMs, upstreamResponseHeaders(providerResponse.headers));
     if (codexQuota) failure.codexQuota = codexQuota;
-    failure.replaySafe = replaySafe || isRejectedBeforeExecution(providerResponse.status);
+    failure.replaySafe = replaySafe;
     return failure;
   }
 

@@ -18,7 +18,7 @@ import { errorResponse, unavailableResponse } from "open-sse/utils/error.js";
 import { codexAccountData } from "@/sse/services/codexAccount.js";
 import { getCodexAccountId } from "open-sse/services/usage/codex.js";
 import { upstreamResponseHeaders } from "open-sse/utils/upstreamHeaders.js";
-import { markExecutionNotStarted } from "open-sse/utils/replaySafety.js";
+import { markExecutionNotStarted, markExecutionUnknown } from "open-sse/utils/replaySafety.js";
 import { handleComboChat, handleFusionChat, detectRequiredCapabilities } from "open-sse/services/combo.js";
 import { augmentModelsWithCapacityAdapter, withCapacityAdapterStripping, getActiveAdapterStrategy } from "open-sse/services/capacityAdapter.js";
 import { handleBypassRequest } from "open-sse/utils/bypassHandler.js";
@@ -363,7 +363,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
     });
 
     if (result.success) return result.response;
-    if (request?.signal?.aborted || !result.replaySafe) return result.response;
+    if (request?.signal?.aborted || !result.replaySafe) return markExecutionUnknown(result.response);
     markExecutionNotStarted(result.response);
 
     // Antigravity 409/429: refresh live quota to get exact resetAt before locking

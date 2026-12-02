@@ -33,6 +33,8 @@ export function checkFallbackError(status, errorText, backoffLevel = 0, provider
 
   for (const rule of ERROR_RULES) {
     if (rule.provider && rule.provider !== provider) continue;
+    // Generic error wording does not turn a rejected 400 into an account fault.
+    if (status === 400 && !rule.provider) continue;
     // Text-based rule: match substring in error message
     if (rule.text && lowerError && lowerError.includes(rule.text)) {
       if (rule.backoff) {
