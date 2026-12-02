@@ -5,12 +5,28 @@ import { getModelsByProviderId } from "../../open-sse/config/providerModels.js";
 import { getCapabilitiesForModel } from "../../open-sse/providers/capabilities.js";
 import { getPricingForModel } from "../../open-sse/providers/pricing.js";
 import { getThinkingLevels } from "../../open-sse/providers/thinkingLevels.js";
+import { openaiToOpenAIResponsesRequest } from "../../open-sse/translator/request/openai-responses.js";
 import * as proxyFetchModule from "../../open-sse/utils/proxyFetch.js";
 
 const credentials = { connectionId: "fixture", accessToken: "fixture-token" };
 afterEach(() => vi.restoreAllMocks());
 
 describe("Codex GPT-6 Sol/Luna transport", () => {
+  it.each(["gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"])("keeps %s Lite tool calls serial for Chat and Responses clients", (model) => {
+    const functions = ["first", "second"].map(name => ({ name, parameters: { type: "object", properties: {} } }));
+    const requests = [
+      openaiToOpenAIResponsesRequest(model, { model, messages: [{ role: "user", content: "Run both" }], parallel_tool_calls: true,
+        tools: functions.map(fn => ({ type: "function", function: fn })) }, true),
+      { model, input: "Run both", parallel_tool_calls: true, tools: functions.map(fn => ({ type: "function", ...fn })) },
+    ];
+    for (const request of requests) {
+      const executor = new CodexExecutor();
+      const body = executor.transformRequest(model, request, true, credentials);
+      expect(executor.buildHeaders(credentials, true, null, model, body)["x-openai-internal-codex-responses-lite"]).toBe("true");
+      expect(body.parallel_tool_calls).toBe(false);
+      expect(body.input[0].tools.map(tool => tool.name)).toEqual(["first", "second"]);
+    }
+  });
   it.each(["gpt-6.1-sol", "gpt-6-sol", "gpt-6-luna"])("lists %s with Codex capabilities", (model) => {
     const entry = getModelsByProviderId("codex").find((item) => item.id === model);
     expect(entry?.responsesLite).toBe(true);

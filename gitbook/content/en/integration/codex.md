@@ -108,6 +108,10 @@ If you get "model not available" errors:
 2. Check that the OpenAI provider connection is active in 9Router dashboard
 3. Ensure the model is available in your connected providers
 
+### Responses Lite tool calls
+
+Codex models using Responses Lite send `parallel_tool_calls: false`, even when a client requests parallel calls. Return each tool result and allow another turn when the task needs multiple tools.
+
 ## Cloud Endpoint
 
 To use 9Router cloud endpoint instead of localhost:

@@ -58,7 +58,7 @@ const STRIP_RULES = [
   { provider: "opencode-go", match: /^deepseek/i, drop: ["response_format"] },
   // Current OpenAI models (gpt-5.x / gpt-6.x) reject `max_tokens` with HTTP 400
   // ("Use 'max_completion_tokens' instead"). Clients send `max_tokens`, so rename it.
-  { provider: "openai", renameParams: { max_tokens: "max_completion_tokens" } },
+  { provider: "openai", match: /^gpt-(?:5|6)(?:[.-]|$)/i, renameParams: { max_tokens: "max_completion_tokens" } },
 ];
 
 // Test a rule's match (regex or predicate) against the model id.

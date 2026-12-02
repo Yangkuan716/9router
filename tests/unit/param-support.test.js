@@ -169,6 +169,12 @@ describe("stripUnsupportedParams", () => {
     expect(body).toEqual({ max_completion_tokens: 50, temperature: 1 });
   });
 
+  it("keeps max_tokens for older OpenAI models", () => {
+    const body = { max_tokens: 50 };
+    stripUnsupportedParams("openai", "gpt-4o", body);
+    expect(body).toEqual({ max_tokens: 50 });
+  });
+
   it("keeps an explicit max_completion_tokens when both are sent to openai", () => {
     const body = { max_tokens: 50, max_completion_tokens: 80 };
 

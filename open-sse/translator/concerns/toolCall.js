@@ -2,6 +2,13 @@
 
 import { FORMATS } from "../formats.js";
 
+export function restoreNamespaceTool(name, map) {
+  const value = map?.[name];
+  return value && typeof value.name === "string" && typeof value.namespace === "string"
+    ? { name: value.name, namespace: value.namespace }
+    : { name: name || "" };
+}
+
 // Anthropic tool_use.id must match: ^[a-zA-Z0-9_-]+$
 const TOOL_ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
 

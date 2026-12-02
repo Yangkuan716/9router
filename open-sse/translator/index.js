@@ -100,6 +100,7 @@ export function translateRequest(sourceFormat, targetFormat, model, body, stream
 
   const translationOptions = {
     preserveCacheControl: targetFormat === FORMATS.OPENAI && !!PROVIDERS[provider]?.quirks?.preserveCacheControl,
+    preserveDeveloperRole: provider === "openai" && sourceFormat === FORMATS.OPENAI,
   };
 
   // If same format, skip translation steps
@@ -125,7 +126,11 @@ export function translateRequest(sourceFormat, targetFormat, model, body, stream
       if (targetFormat !== FORMATS.OPENAI) {
         const fromOpenAI = requestRegistry.get(`${FORMATS.OPENAI}:${targetFormat}`);
         if (fromOpenAI) {
+          const metadata = { _customToolNames: result?._customToolNames, _namespaceToolMap: result?._namespaceToolMap };
           result = fromOpenAI(model, result, stream, credentials);
+          if (result && typeof result === "object") {
+            for (const [key, value] of Object.entries(metadata)) if (value !== undefined) result[key] = value;
+          }
         }
       }
     }
