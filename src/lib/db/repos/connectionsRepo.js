@@ -26,7 +26,7 @@ function resetHealthStateOnActivation(existing, patch) {
   };
 
   for (const key of Object.keys(existing || {})) {
-    if (key.startsWith(MODEL_LOCK_PREFIX)) normalized[key] = null;
+    if (key.startsWith(MODEL_LOCK_PREFIX) || key.startsWith("codexQuotaLock:")) normalized[key] = null;
   }
 
   return normalized;
@@ -267,10 +267,12 @@ export async function updateProviderConnection(id, data) {
     const row = db.get(`SELECT * FROM providerConnections WHERE id = ?`, [id]);
     if (!row) { result = null; return; }
     const existing = rowToConn(row);
-    const normalized = resetHealthStateOnActivation(existing, data);
+    const patch = typeof data === "function" ? data(existing) : data;
+    if (!patch) return;
+    const normalized = resetHealthStateOnActivation(existing, patch);
     const merged = { ...existing, ...normalized, updatedAt: new Date().toISOString() };
     upsert(db, merged);
-    if (data.priority !== undefined) reorderInTx(db, existing.provider);
+    if (patch.priority !== undefined) reorderInTx(db, existing.provider);
     result = merged;
   });
   return result;

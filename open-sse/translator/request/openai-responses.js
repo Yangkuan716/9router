@@ -5,6 +5,7 @@
  * Chat API uses: { messages: [...] }
  */
 import { register } from "../index.js";
+import { createHash } from "node:crypto";
 import { FORMATS } from "../formats.js";
 import {
   normalizeResponsesInput,
@@ -35,11 +36,56 @@ export function openaiResponsesToOpenAIRequest(model, body, stream, credentials)
   let pendingToolResults = [];
   let pendingReasoning = "";
   let pendingReasoningEncrypted = "";
-  const additionalTools = [];
   const customToolNames = new Set();
 
   const inputItems = normalizeResponsesInput(body.input);
   if (!inputItems) return body;
+
+  const responseTools = [
+    ...(Array.isArray(body.tools) ? body.tools : []),
+    ...inputItems.flatMap(item => item?.type === RESPONSES_ITEM.ADDITIONAL_TOOLS && Array.isArray(item.tools) ? item.tools : []),
+  ];
+  const flatTools = [];
+  const namespaced = new Map();
+  const reservedNames = new Set();
+  const keyFor = (namespace, name) => JSON.stringify([namespace, name]);
+  for (const tool of responseTools) {
+    if (tool?.type === "namespace" && typeof tool.name === "string" && Array.isArray(tool.tools)) {
+      for (const child of tool.tools) {
+        if (typeof child?.name !== "string" || !child.name.trim()) continue;
+        const key = keyFor(tool.name, child.name);
+        namespaced.set(key, { namespace: tool.name, name: child.name });
+        flatTools.push({ tool: child, key });
+      }
+    } else {
+      const name = tool?.function?.name || tool?.name;
+      if (typeof name === "string") reservedNames.add(name);
+      flatTools.push({ tool });
+    }
+  }
+  for (const item of inputItems) {
+    if (typeof item?.name !== "string") continue;
+    if (typeof item.namespace === "string" && item.namespace) {
+      namespaced.set(keyFor(item.namespace, item.name), { namespace: item.namespace, name: item.name });
+    } else {
+      reservedNames.add(item.name);
+    }
+  }
+  if (typeof body.tool_choice?.namespace === "string" && typeof body.tool_choice?.name === "string") {
+    const { namespace, name } = body.tool_choice;
+    namespaced.set(keyFor(namespace, name), { namespace, name });
+  }
+  const aliases = new Map();
+  const namespaceToolMap = Object.create(null);
+  for (const key of [...namespaced.keys()].sort()) {
+    const base = `ns_${createHash("sha256").update(key).digest("hex").slice(0, 32)}`;
+    let alias = base;
+    let suffix = 0;
+    while (reservedNames.has(alias)) alias = `${base}_${++suffix}`;
+    reservedNames.add(alias);
+    aliases.set(key, alias);
+    namespaceToolMap[alias] = namespaced.get(key);
+  }
 
   // Extract reasoning text from summary[].text (encrypted_content is continuity-only)
   const extractReasoningText = (item) => {
@@ -113,7 +159,9 @@ export function openaiResponsesToOpenAIRequest(model, body, stream, credentials)
       }
       // Skip items with empty/missing name — Codex/OpenAI reject nameless tool calls (#444)
       if (!item.name || typeof item.name !== "string" || item.name.trim() === "") continue;
-      if (itemType === RESPONSES_ITEM.CUSTOM_TOOL_CALL) customToolNames.add(item.name);
+      const name = typeof item.namespace === "string" && item.namespace
+        ? aliases.get(keyFor(item.namespace, item.name)) : item.name;
+      if (itemType === RESPONSES_ITEM.CUSTOM_TOOL_CALL) customToolNames.add(name);
       const toolInput = itemType === RESPONSES_ITEM.CUSTOM_TOOL_CALL
         ? { input: typeof item.input === "string" ? item.input : JSON.stringify(item.input ?? "") }
         : item.arguments;
@@ -121,7 +169,7 @@ export function openaiResponsesToOpenAIRequest(model, body, stream, credentials)
         id: item.call_id,
         type: OPENAI_BLOCK.FUNCTION,
         function: {
-          name: item.name,
+          name,
           arguments: typeof toolInput === "string" ? toolInput : JSON.stringify(toolInput ?? {})
         }
       });
@@ -145,9 +193,6 @@ export function openaiResponsesToOpenAIRequest(model, body, stream, credentials)
         tool_call_id: item.call_id,
         content: typeof item.output === "string" ? item.output : JSON.stringify(item.output)
       });
-    }
-    else if (itemType === RESPONSES_ITEM.ADDITIONAL_TOOLS) {
-      if (Array.isArray(item.tools)) additionalTools.push(...item.tools);
     }
     else if (itemType === RESPONSES_ITEM.REASONING) {
       // Buffer reasoning text; attached to next assistant message/function_call.
@@ -178,13 +223,11 @@ export function openaiResponsesToOpenAIRequest(model, body, stream, credentials)
   // explicit `name` field and cannot be represented as Chat Completions function declarations.
   // Filter them out to avoid sending nameless functionDeclarations to downstream providers
   // such as Gemini, which strictly validates function names.
-  const responseTools = [
-    ...(Array.isArray(body.tools) ? body.tools : []),
-    ...additionalTools,
-  ];
-  if (responseTools.length > 0) {
-    result.tools = responseTools
-      .map(tool => {
+  if (flatTools.length > 0) {
+    result.tools = flatTools
+      .map(({ tool, key }) => {
+        if (!tool || typeof tool !== "object") return null;
+        if (key) tool = { ...tool, name: aliases.get(key) };
         // Already in Chat Completions format: { type: "function", function: { name, ... } }
         if (tool.function) return tool;
         // Responses API function/custom tool: { type, name, description, parameters|format }.
@@ -230,6 +273,12 @@ export function openaiResponsesToOpenAIRequest(model, body, stream, credentials)
       .filter(Boolean);
   }
   if (customToolNames.size > 0) result._customToolNames = [...customToolNames];
+  if (aliases.size > 0) result._namespaceToolMap = namespaceToolMap;
+  if (body.tool_choice?.type === "function" && typeof body.tool_choice.name === "string") {
+    const choice = body.tool_choice;
+    const name = choice.namespace ? aliases.get(keyFor(choice.namespace, choice.name)) : choice.name;
+    result.tool_choice = { type: "function", function: { name } };
+  }
 
   // Cleanup Responses API specific fields
   // Map Responses-only max_output_tokens to Chat max_tokens (avoid leaking unknown field upstream)

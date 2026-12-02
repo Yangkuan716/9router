@@ -10,5 +10,10 @@ export async function register() {
 
     const { startModelCatalogSync } = await import("@/lib/modelCatalog/sync.js");
     startModelCatalogSync();
+    if (!["phase-production-build", "phase-export", "phase-static"].includes(process.env.NEXT_PHASE)) {
+      const { ensureOutboundProxyInitialized } = await import("@/lib/network/initOutboundProxy");
+      await ensureOutboundProxyInitialized();
+      await import("@/shared/services/bootstrap");
+    }
   }
 }

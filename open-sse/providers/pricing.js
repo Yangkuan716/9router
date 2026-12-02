@@ -4,7 +4,7 @@
 //   1. PROVIDER_PRICING[provider][model]  — provider-specific override
 //   2. FREE_MODEL_NAMESPACES               — upstream bills these at $0
 //   3. MODEL_PRICING[model]               — canonical model price (provider-agnostic)
-//   4. PATTERN_PRICING                    — glob pattern match (e.g. "codex-*")
+//   4. PATTERN_PRICING for unrelated providers; target-provider unknown rates stay unknown.
 
 /**
  * Namespaces upstream meters at $0. A free model must never inherit a paid
@@ -72,11 +72,11 @@ export const MODEL_PRICING = {
   "gpt-4-turbo":                  { input: 10.00, output: 30.00, cached: 5.00,  reasoning: 45.00,  cache_creation: 10.00 },
   "gpt-4o":                       { input: 2.50,  output: 10.00, cached: 1.25,  reasoning: 15.00,  cache_creation: 2.50  },
   "gpt-4o-mini":                  { input: 0.15,  output: 0.60,  cached: 0.075, reasoning: 0.90,   cache_creation: 0.15  },
-  "gpt-4.1":                      { input: 2.50,  output: 10.00, cached: 1.25,  reasoning: 15.00,  cache_creation: 2.50  },
-  "gpt-5":                        { input: 1.25,  output: 10.00, cached: 0.625, reasoning: 10.00,  cache_creation: 1.25  },
-  "gpt-5-mini":                   { input: 0.25,  output: 2.00,  cached: 0.125, reasoning: 2.00,   cache_creation: 0.25  },
+  "gpt-4.1":                      { input: 2.00,  output: 8.00, cached: 0.50,  reasoning: 15.00,  cache_creation: 2.50  },
+  "gpt-5":                        { input: 1.25,  output: 10.00, cached: 0.125, reasoning: 10.00,  cache_creation: 1.25  },
+  "gpt-5-mini":                   { input: 0.25,  output: 2.00,  cached: 0.025, reasoning: 2.00,   cache_creation: 0.25  },
   "gpt-5-codex":                  { input: 1.25,  output: 10.00, cached: 0.625, reasoning: 10.00,  cache_creation: 1.25  },
-  "gpt-5.1":                      { input: 1.25,  output: 10.00, cached: 0.625, reasoning: 10.00,  cache_creation: 1.25  },
+  "gpt-5.1":                      { input: 1.25,  output: 10.00, cached: 0.125, reasoning: 10.00,  cache_creation: 1.25  },
   "gpt-5.1-codex":                { input: 1.25,  output: 10.00, cached: 0.625, reasoning: 10.00,  cache_creation: 1.25  },
   "gpt-5.1-codex-mini":           { input: 1.50,  output: 6.00,  cached: 0.75,  reasoning: 9.00,   cache_creation: 1.50  },
   "gpt-5.1-codex-mini-high":      { input: 2.00,  output: 8.00,  cached: 1.00,  reasoning: 12.00,  cache_creation: 2.00  },
@@ -86,19 +86,27 @@ export const MODEL_PRICING = {
   "gpt-5.3-codex":                { input: 1.75,  output: 14.00, cached: 0.175, reasoning: 14.00,  cache_creation: 1.75  },
   "gpt-5.3-codex-spark":         { input: 3.00,  output: 12.00, cached: 0.30,  reasoning: 12.00,  cache_creation: 3.00  },
   "gpt-5.6":                      { input: 2.50,  output: 15.00, cached: 0.25,  reasoning: 15.00,  cache_creation: 2.50  },
-  "gpt-5.6-luna":                 { input: 1.00,  output: 6.00,  cached: 0.10,  reasoning: 6.00,   cache_creation: 1.00  },
-  "gpt-5.6-terra":                { input: 2.50,  output: 15.00, cached: 0.25,  reasoning: 15.00,  cache_creation: 2.50  },
-  "gpt-5.6-sol":                  { input: 5.00,  output: 30.00, cached: 0.50,  reasoning: 30.00,  cache_creation: 5.00  },
+  "gpt-5.6-luna":                 { input: 0.20,  output: 1.20,  cached: 0.02,  cache_creation: 0.25 },
+  "gpt-5.6-terra":                { input: 2.00,  output: 12.00, cached: 0.20,  cache_creation: 2.50 },
+  "gpt-5.6-sol":                  { input: 5.00,  output: 30.00, cached: 0.50,  cache_creation: 6.25 },
+  "gpt-5.4":                      { input: 2.50, output: 15.00, cached: 0.25, long_context: true },
+  "gpt-5.4-pro":                  { input: 30.00, output: 180.00, long_context: true },
+  "gpt-5.5":                      { input: 5.00, output: 30.00, cached: 0.50, long_context: true },
+  "gpt-5.5-pro":                  { input: 30.00, output: 180.00, long_context: true },
   // OpenAI Standard short-context pricing (developers.openai.com/api/docs/pricing).
-  // Long-context pricing is higher, but this table currently stores one rate per model.
-  "gpt-6-astra":                  { input: 10.00, output: 50.00, cached: 1.00,  reasoning: 50.00,  cache_creation: 12.50 },
-  "gpt-6.1-sol":                  { input: 2.00,  output: 10.00, cached: 0.10,  reasoning: 10.00,  cache_creation: 2.50  },
-  "gpt-6.1-terra":                { input: 1.00,  output: 5.00,  cached: 0.05,  reasoning: 5.00,   cache_creation: 1.25  },
-  "gpt-6-sol":                    { input: 2.00,  output: 10.00, cached: 0.20,  reasoning: 10.00,  cache_creation: 2.50  },
-  "gpt-6-luna":                   { input: 0.10,  output: 0.50,  cached: 0.01,  reasoning: 0.50,   cache_creation: 0.125 },
+  // Above 272K input tokens, the full request uses 2x input/cache and 1.5x output rates.
+  "gpt-6.2-astra":                { input: 8.00, output: 40.00, cached: 0.40, cache_creation: 10.00, long_context: true },
+  "gpt-6.2-sol":                  { input: 2.00, output: 10.00, cached: 0.10, cache_creation: 2.50, long_context: true },
+  "gpt-6-astra":                  { input: 10.00, output: 50.00, cached: 1.00,  reasoning: 50.00,  cache_creation: 12.50, long_context: true },
+  "gpt-6.1-sol":                  { input: 2.00,  output: 10.00, cached: 0.10,  reasoning: 10.00,  cache_creation: 2.50, long_context: true  },
+  "gpt-6.1-terra":                { input: 1.00,  output: 5.00,  cached: 0.05,  reasoning: 5.00,   cache_creation: 1.25, long_context: true  },
+  "gpt-6-sol":                    { input: 2.00,  output: 10.00, cached: 0.20,  reasoning: 10.00,  cache_creation: 2.50, long_context: true  },
+  "gpt-6-luna":                   { input: 0.10,  output: 0.50,  cached: 0.01,  reasoning: 0.50,   cache_creation: 0.125, long_context: true },
   "o1":                           { input: 15.00, output: 60.00, cached: 7.50,  reasoning: 90.00,  cache_creation: 15.00 },
   "o1-mini":                      { input: 3.00,  output: 12.00, cached: 1.50,  reasoning: 18.00,  cache_creation: 3.00  },
 
+  // Gemini API Standard rates (ai.google.dev/gemini-api/docs/pricing).
+  "gemini-4-hydrogen": { input: 1.50, output: 7.50, cached: 0.075, reasoning: 7.50, cache_creation: 1.50 },
   // === Gemini ===
   "gemini-3.8-flash":              { input: 1.50,  output: 7.50,  cached: 0.15,  reasoning: 11.25,  cache_creation: 1.875 },
   "gemini-3.8-flash-high":         { input: 1.50,  output: 7.50,  cached: 0.15,  reasoning: 11.25,  cache_creation: 1.875 },
@@ -421,7 +429,6 @@ export function matchPattern(pattern, model) {
  *   1. PROVIDER_PRICING[provider][model]
  *   2. free namespace (upstream bills $0)
  *   3. MODEL_PRICING[model]
- *   4. PATTERN_PRICING (glob match)
  *
  * @param {string} provider
  * @param {string} model
@@ -439,14 +446,18 @@ export function getPricingForModel(provider, model) {
   if (isFreeModel(model)) return ZERO_PRICING;
 
   // 3. Canonical model pricing (strip vendor prefix if needed: "deepseek/deepseek-chat" → "deepseek-chat")
-  const baseModel = model.includes("/") ? model.split("/").pop() : model;
-  if (MODEL_PRICING[baseModel]) return MODEL_PRICING[baseModel];
-  if (MODEL_PRICING[model]) return MODEL_PRICING[model];
+  let baseModel = (model.includes("/") ? model.split("/").pop() : model).replace(/\[1m\]$/i, "");
+  // These Antigravity suffixes select thinking effort on the same Gemini model.
+  if (provider === "antigravity" || provider === "ag") {
+    baseModel = baseModel.replace(/^(gemini-4-(?:hydrogen|carbon|argon))-(?:low|medium|high|xhigh)$/i, "$1");
+  }
+  const rate = MODEL_PRICING[baseModel] || MODEL_PRICING[model];
+  if (rate) return rate;
 
-  // 4. Pattern match
-  for (const { pattern, pricing } of PATTERN_PRICING) {
-    if (matchPattern(pattern, baseModel) || matchPattern(pattern, model)) {
-      return pricing;
+  if (!["codex", "cx", "openai", "antigravity", "ag"].includes(provider) &&
+      !provider?.startsWith("openai-compatible-")) {
+    for (const { pattern, pricing } of PATTERN_PRICING) {
+      if (matchPattern(pattern, baseModel) || matchPattern(pattern, model)) return pricing;
     }
   }
 
@@ -467,7 +478,7 @@ export function getDefaultPricing() {
  * @returns {string}
  */
 export function formatCost(cost) {
-  if (cost === null || cost === undefined || isNaN(cost)) return "$0.00";
+  if (cost === null || cost === undefined || isNaN(cost)) return "Unknown";
   return `$${cost.toFixed(2)}`;
 }
 
@@ -478,34 +489,24 @@ export function formatCost(cost) {
  * @returns {number} cost in dollars
  */
 export function calculateCostFromTokens(tokens, pricing) {
-  if (!tokens || !pricing) return 0;
+  if (!tokens || !pricing || !Number.isFinite(pricing.input) || !Number.isFinite(pricing.output)) return null;
 
-  let cost = 0;
+  const inputTokens = tokens.prompt_tokens ?? tokens.input_tokens ?? 0;
+  const cachedTokens = tokens.cached_tokens ?? tokens.cache_read_input_tokens ?? 0;
+  const cacheCreationTokens = tokens.cache_creation_input_tokens ?? 0;
+  const outputTokens = tokens.completion_tokens ?? tokens.output_tokens ?? 0;
+  if (![inputTokens, cachedTokens, cacheCreationTokens, outputTokens].every(n => Number.isFinite(n) && n >= 0) ||
+      cachedTokens + cacheCreationTokens > inputTokens ||
+      (cachedTokens > 0 && !Number.isFinite(pricing.cached)) ||
+      (cacheCreationTokens > 0 && !Number.isFinite(pricing.cache_creation))) return null;
 
-  const inputTokens = tokens.prompt_tokens || tokens.input_tokens || 0;
-  const cachedTokens = tokens.cached_tokens || tokens.cache_read_input_tokens || 0;
-  const cacheCreationTokens = tokens.cache_creation_input_tokens || 0;
-  // prompt_tokens is cache-inclusive (see canonicalizeUsage): cached + cache_creation
-  // are subsets, so subtract both to avoid charging them at the full input rate.
-  const nonCachedInput = Math.max(0, inputTokens - cachedTokens - cacheCreationTokens);
-
-  cost += nonCachedInput * (pricing.input / 1000000);
-
-  if (cachedTokens > 0) {
-    cost += cachedTokens * ((pricing.cached || pricing.input) / 1000000);
-  }
-
-  const outputTokens = tokens.completion_tokens || tokens.output_tokens || 0;
-  cost += outputTokens * (pricing.output / 1000000);
-
-  const reasoningTokens = tokens.reasoning_tokens || 0;
-  if (reasoningTokens > 0) {
-    cost += reasoningTokens * ((pricing.reasoning || pricing.output) / 1000000);
-  }
-
-  if (cacheCreationTokens > 0) {
-    cost += cacheCreationTokens * ((pricing.cache_creation || pricing.input) / 1000000);
-  }
-
-  return cost;
+  const longContext = pricing.long_context && inputTokens > 272000;
+  const inputMultiplier = longContext ? 2 : 1;
+  const outputMultiplier = longContext ? 1.5 : 1;
+  // Canonical output includes reasoning. Cached input and cache writes are
+  // disjoint subsets of the canonical input; zero is a valid published rate.
+  return ((inputTokens - cachedTokens - cacheCreationTokens) * pricing.input * inputMultiplier +
+    cachedTokens * (pricing.cached ?? pricing.input) * inputMultiplier +
+    cacheCreationTokens * (pricing.cache_creation ?? pricing.input) * inputMultiplier +
+    outputTokens * pricing.output * outputMultiplier) / 1000000;
 }

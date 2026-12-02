@@ -28,8 +28,21 @@ function errorMessage(value, fallback) {
   return JSON.stringify(value);
 }
 
-function getCodexAccountId(providerSpecificData) {
-  return providerSpecificData?.workspaceId || providerSpecificData?.accountId || providerSpecificData?.chatgptAccountId || null;
+export function getCodexAccountId(providerSpecificData) {
+  const id = providerSpecificData?.workspaceId || providerSpecificData?.chatgptAccountId || providerSpecificData?.accountId;
+  return typeof id === "string" && id.trim() ? id : null;
+}
+
+function codexUsageHeaders(accessToken, providerSpecificData) {
+  const headers = {
+    Authorization: `Bearer ${accessToken}`,
+    Accept: "application/json",
+    "OpenAI-Beta": "codex-1",
+    originator: "codex_cli_rs",
+  };
+  const accountId = getCodexAccountId(providerSpecificData);
+  if (accountId) headers["ChatGPT-Account-ID"] = accountId;
+  return headers;
 }
 
 function getCodexRateLimitBody(snapshot) {
@@ -104,15 +117,46 @@ function getCodexSparkRateLimit(data) {
   }) || null;
 }
 
-export async function getCodexUsage(accessToken, proxyOptions = null) {
+function fetchCodexUsage(accessToken, proxyOptions, providerSpecificData, signal) {
+  return proxyAwareFetch(CODEX_CONFIG.usageUrl, {
+    method: "GET",
+    headers: codexUsageHeaders(accessToken, providerSpecificData),
+    signal,
+  }, proxyOptions);
+}
+
+function isQuotaAvailable(snapshot) {
+  const limit = getCodexRateLimitBody(snapshot);
+  if (limit?.allowed !== true || limit.limit_reached !== false) return false;
+  if (!Object.hasOwn(limit, "primary_window") || !Object.hasOwn(limit, "secondary_window")) return false;
+  const windows = [limit.primary_window, limit.secondary_window].filter(window => window !== null);
+  return windows.length > 0 && windows.every(window => {
+    const used = window?.used_percent;
+    return typeof used === "number" && Number.isFinite(used) && used >= 0 && used < 100;
+  });
+}
+
+export async function getCodexQuotaAvailability(accessToken, proxyOptions, providerSpecificData, signal) {
+  const accountId = getCodexAccountId(providerSpecificData);
+  if (!accountId || !accessToken) return null;
+  const response = await fetchCodexUsage(accessToken, proxyOptions, providerSpecificData, signal);
+  if (response.status === 401) return { unauthorized: true };
+  if (!response.ok) return null;
+  const data = await response.json();
+  if (!data || typeof data !== "object" || (data.account_id != null && data.account_id !== accountId)) return null;
+  const additional = Array.isArray(data.additional_rate_limits) ? data.additional_rate_limits : [];
+  const review = additional.find(entry => ["code_review", "codex_review"].includes(entry?.limit_name));
+  const spark = additional.find(entry => entry?.limit_name === "gpt-5.3-codex-spark");
+  return {
+    normal: isQuotaAvailable(data.rate_limit),
+    review: isQuotaAvailable(data.code_review_rate_limit ?? data.rate_limits_by_limit_id?.code_review ?? review),
+    spark: isQuotaAvailable(data.spark_rate_limit ?? data.rate_limits_by_limit_id?.["gpt-5.3-codex-spark"] ?? spark),
+  };
+}
+
+export async function getCodexUsage(accessToken, proxyOptions = null, providerSpecificData = null) {
   try {
-    const response = await proxyAwareFetch(CODEX_CONFIG.usageUrl, {
-      method: "GET",
-      headers: {
-        "Authorization": `Bearer ${accessToken}`,
-        "Accept": "application/json",
-      },
-    }, proxyOptions);
+    const response = await fetchCodexUsage(accessToken, proxyOptions, providerSpecificData, AbortSignal.timeout(8_000));
 
     if (!response.ok) {
       return { message: `Codex connected. Usage API temporarily unavailable (${response.status}).` };
@@ -147,18 +191,10 @@ export async function getCodexRateLimitResetCredits(accessToken, proxyOptions = 
     throw new Error("No Codex access token available. Please re-authorize the connection.");
   }
 
-  const accountId = getCodexAccountId(providerSpecificData);
-  const headers = {
-    "Authorization": `Bearer ${accessToken}`,
-    "Accept": "application/json",
-    "OpenAI-Beta": "codex-1",
-    "originator": "codex_cli_rs",
-  };
-  if (accountId) headers["ChatGPT-Account-ID"] = accountId;
-
   const response = await proxyAwareFetch(CODEX_CONFIG.resetCreditsUrl, {
     method: "GET",
-    headers,
+    headers: codexUsageHeaders(accessToken, providerSpecificData),
+    signal: AbortSignal.timeout(8_000),
   }, proxyOptions);
 
   let data = null;
@@ -170,59 +206,52 @@ export async function getCodexRateLimitResetCredits(accessToken, proxyOptions = 
 
   if (!response.ok) {
     const message = errorMessage(data?.message || data?.error || data?.detail, `Codex reset credits API unavailable (${response.status}).`);
-    throw new Error(message);
+    throw Object.assign(new Error(message), { status: response.status });
   }
 
   const credits = Array.isArray(data?.credits) ? data.credits : [];
   return {
     availableCount: Math.max(0, toFiniteNumber(data?.available_count ?? data?.availableCount, 0)),
-    credits: credits.map((credit) => ({
-      status: String(credit?.status || "unknown"),
-      grantedAt: toIsoDate(credit?.granted_at ?? credit?.grantedAt),
-      expiresAt: toIsoDate(credit?.expires_at ?? credit?.expiresAt),
-    })),
+    credits: credits.map((credit) => {
+      const expiry = Object.hasOwn(credit ?? {}, "expires_at") ? credit.expires_at : credit?.expiresAt;
+      return {
+        id: typeof credit?.id === "string" ? credit.id : null,
+        resetType: credit?.reset_type ?? null,
+        status: credit?.status ?? "unknown",
+        grantedAt: toIsoDate(credit?.granted_at ?? credit?.grantedAt),
+        // Unknown expiry cannot be used as proof that a credit is valid.
+        expiresAt: expiry === null ? null : toIsoDate(expiry) ?? undefined,
+      };
+    }),
   };
 }
 
-// Consume one Codex rate-limit reset credit (irreversible, spends 1 credit)
-export async function consumeCodexRateLimitResetCredit(accessToken, redeemRequestId, proxyOptions = null) {
-  if (!accessToken) {
-    throw new Error("No Codex access token available. Please re-authorize the connection.");
-  }
-  if (!redeemRequestId || typeof redeemRequestId !== "string") {
-    throw new Error("A redeem request id is required to consume a Codex reset credit.");
-  }
+export function selectCodexResetCredit(credits, now = Date.now()) {
+  return credits.filter(credit => credit.id && credit.status === "available" && credit.resetType === "codex_rate_limits"
+    && (credit.expiresAt === null || Date.parse(credit.expiresAt) > now))
+    .sort((a, b) => (Date.parse(a.expiresAt) || Infinity) - (Date.parse(b.expiresAt) || Infinity)
+      || a.id.localeCompare(b.id))[0] ?? null;
+}
 
-  let response;
-  let data = null;
-  try {
-    response = await proxyAwareFetch(CODEX_CONFIG.resetCreditsConsumeUrl, {
-      method: "POST",
-      headers: {
-        "Authorization": `Bearer ${accessToken}`,
-        "Accept": "application/json",
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ redeem_request_id: redeemRequestId }),
-    }, proxyOptions);
-
-    const text = await response.text();
-    data = text ? JSON.parse(text) : null;
-  } catch (error) {
-    throw new Error(`Failed to consume Codex reset credit: ${error.message}`);
+export async function consumeCodexRateLimitResetCredit(accessToken, redeemRequestId, creditId, proxyOptions, providerSpecificData) {
+  if (!accessToken || !getCodexAccountId(providerSpecificData) || !redeemRequestId || !creditId) {
+    throw new Error("A Codex account, access token, credit ID and redeem request ID are required.");
   }
 
-  const code = data?.code || null;
-  const windowsReset = toFiniteNumber(data?.windows_reset, 0);
-  const success = response.ok && (code === "reset" || windowsReset > 0);
+  const response = await proxyAwareFetch(CODEX_CONFIG.resetCreditsConsumeUrl, {
+    method: "POST",
+    headers: { ...codexUsageHeaders(accessToken, providerSpecificData), "Content-Type": "application/json" },
+    body: JSON.stringify({ redeem_request_id: redeemRequestId, credit_id: creditId }),
+    signal: AbortSignal.timeout(20_000),
+    redirect: "error",
+    noReplay: true,
+  }, { ...proxyOptions, strictProxy: true });
 
+  const data = await response.json().catch(() => null);
   return {
-    ok: success,
-    noCredit: response.ok && code === "no_credit",
     status: response.status,
-    code,
-    windowsReset,
-    message: data?.message || null,
-    raw: data,
+    code: data?.code ?? null,
+    windowsReset: Number.isSafeInteger(data?.windows_reset) ? data.windows_reset : 0,
+    creditId: data?.credit?.id ?? null,
   };
 }

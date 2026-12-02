@@ -1,156 +1,190 @@
-// Ensure proxyFetch is loaded to patch globalThis.fetch
 import "open-sse/index.js";
 
+import { createHash } from "node:crypto";
 import { getProviderConnectionById } from "@/lib/localDb";
-import { consumeCodexRateLimitResetCredit, getCodexRateLimitResetCredits } from "open-sse/services/usage.js";
+import { codexAccountData } from "@/sse/services/codexAccount.js";
+import { claimCodexReset, finishCodexReset, getPendingCodexReset } from "@/lib/db/repos/codexResetRepo.js";
 import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
-import { refreshAndUpdateCredentials } from "../route.js";
+import {
+  consumeCodexRateLimitResetCredit,
+  getCodexAccountId,
+  getCodexRateLimitResetCredits,
+  selectCodexResetCredit,
+} from "open-sse/services/usage/codex.js";
+import { recheckCodexQuota } from "@/sse/services/codexQuota.js";
+import { checkAndRefreshToken } from "@/sse/services/tokenRefresh.js";
 
-const AUTH_EXPIRED_PATTERNS = ["expired", "authentication", "unauthorized", "401", "re-authorize"];
+// Only one redemption per account may be in flight in this server process.
+const activeRedemptions = globalThis.__9routerActiveRedemptions ??= new Set();
 
-function isAuthExpiredResult(result) {
-  const values = [result?.message, result?.code, result?.raw?.detail, result?.raw?.error]
-    .filter(Boolean)
-    .map((value) => String(value).toLowerCase());
-  return values.some((value) => AUTH_EXPIRED_PATTERNS.some((pattern) => value.includes(pattern)));
+function failure(code, message, status) {
+  return Response.json({ code, reset: false, message }, { status });
 }
 
-function isAuthExpiredError(error) {
-  return isAuthExpiredResult({ message: error?.message });
-}
-
-function getResponseForConsumeResult(result, redeemRequestId) {
-  if (result.ok) {
-    return Response.json({
-      code: result.code,
-      reset: true,
-      windows_reset: result.windowsReset,
-      redeemRequestId,
-      credit: result.raw?.credit || null,
-    });
-  }
-
-  if (result.noCredit) {
-    return Response.json({
-      code: "no_credit",
-      reset: false,
-      windows_reset: result.windowsReset,
-      message: "No Codex reset credits available.",
-    }, { status: 409 });
-  }
-
-  return Response.json({
-    code: result.code || "unknown_response",
-    reset: false,
-    windows_reset: result.windowsReset,
-    message: result.message || "Codex reset credit consume returned an unexpected response.",
-  }, { status: result.status >= 400 && result.status < 500 ? result.status : 502 });
-}
-
-async function getCodexConnection(connectionId) {
+async function getContext(connectionId) {
   const connection = await getProviderConnectionById(connectionId);
-  if (!connection) {
-    return { response: Response.json({ error: "Connection not found" }, { status: 404 }) };
+  if (!connection) return failure("not_found", "Connection not found.", 404);
+  if (connection.provider !== "codex" || !["oauth", "access_token"].includes(connection.authType)) {
+    return failure("invalid_connection", "A Codex OAuth or access-token connection is required.", 400);
   }
-
-  if (connection.provider !== "codex") {
-    return { response: Response.json({ error: "Codex reset credits are only available for Codex connections." }, { status: 400 }) };
-  }
-
-  const isOAuth = connection.authType === "oauth";
-  const isAccessToken = connection.authType === "access_token";
-  if (!isOAuth && !isAccessToken) {
-    return { response: Response.json({ error: "Codex reset credits require an OAuth or access-token connection." }, { status: 400 }) };
-  }
-
-  const proxyConfig = await resolveConnectionProxyConfig(connection.providerSpecificData);
-  const proxyOptions = {
-    connectionProxyEnabled: proxyConfig.connectionProxyEnabled === true,
-    connectionProxyUrl: proxyConfig.connectionProxyUrl || "",
-    connectionNoProxy: proxyConfig.connectionNoProxy || "",
-    vercelRelayUrl: proxyConfig.vercelRelayUrl || "",
-    strictProxy: false,
+  const proxy = await resolveConnectionProxyConfig(connection.providerSpecificData);
+  return {
+    connection,
+    proxy: { ...proxy, strictProxy: true },
+    data: codexAccountData(connection),
   };
-
-  return { connection, isOAuth, proxyOptions };
 }
 
-async function refreshCodexConnection(connection, proxyOptions) {
+async function refresh(context, force = false) {
+  if (context.connection.authType !== "oauth" || !context.connection.refreshToken) return false;
+  const previousToken = context.connection.accessToken;
+  context.connection = await checkAndRefreshToken("codex", {
+    ...context.connection,
+    providerSpecificData: { ...context.connection.providerSpecificData, ...context.proxy },
+  }, { force });
+  const data = codexAccountData(context.connection);
+  if (getCodexAccountId(context.data) !== getCodexAccountId(data)) {
+    throw new Error("Codex account changed. Reload the reset credits before continuing.");
+  }
+  return context.connection.accessToken !== previousToken;
+}
+
+async function list(context) {
+  await refresh(context);
+  const request = () => getCodexRateLimitResetCredits(context.connection.accessToken, context.proxy, context.data);
   try {
-    const result = await refreshAndUpdateCredentials(connection, false, proxyOptions);
-    return { connection: result.connection };
-  } catch (refreshError) {
-    console.error("[Codex Reset Credits API] Credential refresh failed:", refreshError);
-    return { response: Response.json({ error: `Credential refresh failed: ${refreshError.message}` }, { status: 401 }) };
+    return await request();
+  } catch (error) {
+    if (error.status !== 401 || !await refresh(context, true)) throw error;
+    return request();
+  }
+}
+
+function accountKey(context) {
+  const id = getCodexAccountId(context.data);
+  return id && createHash("sha256").update(id).digest("hex");
+}
+
+async function reconcile(account, operation, credits) {
+  const credit = credits.find(credit => credit.id === operation.creditId);
+  if (!["redeemed", "expired"].includes(credit?.status)) return false;
+  await finishCodexReset(account, operation, true);
+  return true;
+}
+
+async function syncQuota(context) {
+  try {
+    const latest = await getProviderConnectionById(context.connection.id);
+    if (latest?.isActive && getCodexAccountId(codexAccountData(latest)) === getCodexAccountId(context.data)) {
+      await recheckCodexQuota(latest, { afterReset: true });
+    }
+  } catch (error) {
+    console.warn(`[Codex Reset Credits] Failed to reconcile quota: ${error.name}`);
   }
 }
 
 export async function GET(_request, { params }) {
-  let connection;
   try {
     const { connectionId } = await params;
-    const resolved = await getCodexConnection(connectionId);
-    if (resolved.response) return resolved.response;
-    ({ connection } = resolved);
-    const { isOAuth, proxyOptions } = resolved;
-
-    if (isOAuth) {
-      const refreshed = await refreshCodexConnection(connection, proxyOptions);
-      if (refreshed.response) return refreshed.response;
-      connection = refreshed.connection;
-    }
-
-    let result;
-    try {
-      result = await getCodexRateLimitResetCredits(connection.accessToken, proxyOptions, connection.providerSpecificData);
-    } catch (fetchError) {
-      if (!isOAuth || !connection.refreshToken || !isAuthExpiredError(fetchError)) throw fetchError;
-      const retryResult = await refreshAndUpdateCredentials(connection, true, proxyOptions);
-      connection = retryResult.connection;
-      result = await getCodexRateLimitResetCredits(connection.accessToken, proxyOptions, connection.providerSpecificData);
-    }
-
-    return Response.json(result);
+    const context = await getContext(connectionId);
+    if (context instanceof Response) return context;
+    const result = await list(context);
+    const account = accountKey(context);
+    const pending = account ? await getPendingCodexReset(account) : null;
+    const unresolved = pending && (activeRedemptions.has(account) || !await reconcile(account, pending, result.credits));
+    if (pending && !unresolved) await syncQuota(context);
+    return Response.json({
+      ...result,
+      account,
+      pendingCreditId: unresolved ? pending.creditId : null,
+      resumableCredit: unresolved && !activeRedemptions.has(account)
+        ? selectCodexResetCredit(result.credits.filter(credit => credit.id === pending.creditId))
+        : null,
+      nextCredit: account && !unresolved ? selectCodexResetCredit(result.credits) : null,
+    });
   } catch (error) {
-    const provider = connection?.provider ?? "unknown";
-    console.warn(`[Codex Reset Credits] ${provider}: ${error.message}`);
-    return Response.json({ error: error.message }, { status: 500 });
+    return failure("credits_unavailable", "Codex reset credits could not be loaded.", error.status === 401 ? 401 : 502);
   }
 }
 
 export async function POST(request, { params }) {
-  let connection;
+  let operation;
+  let acquiredAccount;
   try {
+    const { account, creditId, resume } = await request.json().catch(() => ({})) ?? {};
+    if (typeof account !== "string" || typeof creditId !== "string" || !creditId) {
+      return failure("credit_required", "Reload and confirm the Codex credit to redeem.", 400);
+    }
     const { connectionId } = await params;
-    const resolved = await getCodexConnection(connectionId);
-    if (resolved.response) return resolved.response;
-    ({ connection } = resolved);
-    const { isOAuth, proxyOptions } = resolved;
-
-    if (isOAuth) {
-      const refreshed = await refreshCodexConnection(connection, proxyOptions);
-      if (refreshed.response) return refreshed.response;
-      connection = refreshed.connection;
+    const context = await getContext(connectionId);
+    if (context instanceof Response) return context;
+    if (account !== accountKey(context)) {
+      return failure("account_changed", "Reload and confirm the Codex account before redeeming.", 409);
     }
 
-    // Server-generated redeem id prevents client-controlled replay
-    const redeemRequestId = crypto.randomUUID();
-    let consumeResult = await consumeCodexRateLimitResetCredit(connection.accessToken, redeemRequestId, proxyOptions);
-
-    if (isOAuth && isAuthExpiredResult(consumeResult) && connection.refreshToken) {
-      try {
-        const retryResult = await refreshAndUpdateCredentials(connection, true, proxyOptions);
-        connection = retryResult.connection;
-        consumeResult = await consumeCodexRateLimitResetCredit(connection.accessToken, redeemRequestId, proxyOptions);
-      } catch (retryError) {
-        console.warn(`[Codex Reset Credits] force refresh failed: ${retryError.message}`);
+    if (activeRedemptions.has(account)) {
+      return failure("redemption_conflict", "A redemption for this account is in progress.", 409);
+    }
+    activeRedemptions.add(account);
+    acquiredAccount = account;
+    const { credits } = await list(context);
+    const pending = await getPendingCodexReset(account);
+    if (pending) {
+      const resolved = await reconcile(account, pending, credits);
+      if (resolved) await syncQuota(context);
+      if (resolved) return failure("credit_resolved", "The earlier credit is no longer available. Reload before confirming another.", 409);
+      if (resume !== true || creditId !== pending.creditId ||
+          !selectCodexResetCredit(credits.filter(credit => credit.id === pending.creditId))) {
+        return failure("redemption_pending", "Codex has not confirmed the earlier redemption. Retry only that same credit after reloading.", 409);
+      }
+      // Official Codex protocol: retry one logical operation with its original
+      // idempotency key and explicit credit ID. Never select a replacement card.
+      operation = pending;
+    } else {
+      if (resume === true) {
+        return failure("credit_resolved", "The earlier redemption is no longer pending. Reload before confirming another.", 409);
+      }
+      if (!selectCodexResetCredit(credits.filter(credit => credit.id === creditId))) {
+        return failure("credit_unavailable", "The selected Codex credit is no longer available.", 409);
+      }
+      operation = await claimCodexReset(account, creditId);
+      if (!operation) {
+        return failure("redemption_conflict", "A redemption for this account or credit was already requested.", 409);
       }
     }
 
-    return getResponseForConsumeResult(consumeResult, redeemRequestId);
+    const consume = () => consumeCodexRateLimitResetCredit(
+      context.connection.accessToken, operation.requestId, creditId, context.proxy, context.data,
+    );
+    let result = await consume();
+    if (result.status === 401 && await refresh(context, true)) result = await consume();
+
+    if (result.creditId && result.creditId !== creditId) {
+      return failure("redemption_pending", "Codex returned a different credit identifier. Check the original credit before continuing.", 409);
+    }
+    if (result.status === 401) {
+      // Authentication of a retry says nothing about the original unknown result.
+      if (resume !== true) await finishCodexReset(account, operation, false);
+      return failure("unauthorized", "Re-authorize this Codex connection before redeeming.", 401);
+    }
+    if (result.status < 300 && ["reset", "already_redeemed"].includes(result.code)) {
+      await finishCodexReset(account, operation, true);
+      await syncQuota(context);
+      return Response.json({
+        code: result.code, reset: true, windows_reset: result.windowsReset,
+        redeemRequestId: operation.requestId, credit: { id: creditId },
+      });
+    }
+    if (result.status < 500 && ["nothing_to_reset", "no_credit"].includes(result.code)) {
+      await finishCodexReset(account, operation, false);
+      return failure(result.code, "Codex did not apply a reset with the selected credit.", 409);
+    }
   } catch (error) {
-    const provider = connection?.provider ?? "unknown";
-    console.warn(`[Codex Reset Credits] ${provider}: ${error.message}`);
-    return Response.json({ error: error.message }, { status: 500 });
+    if (!operation) {
+      return failure("credits_unavailable", "Codex reset credits could not be verified.", error.status === 401 ? 401 : 502);
+    }
+  } finally {
+    if (acquiredAccount) activeRedemptions.delete(acquiredAccount);
   }
+  return failure("redemption_pending", "Codex did not confirm the redemption. Check the credit status before continuing.", 409);
 }

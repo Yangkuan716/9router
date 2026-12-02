@@ -386,7 +386,7 @@ async function fetchWithTlsFallback(url, options, proxyUrl, forceFreshSocket = f
     return await rawFetch(url, { ...options, dispatcher });
   } catch (err) {
     const isStrictSsl = options.strictTls === true || process.env.STRICT_SSL === "true" || process.env.STRICT_SSL === "1";
-    if (!isStrictSsl && isTlsCertError(err)) {
+    if (!options.noReplay && !isStrictSsl && isTlsCertError(err)) {
       if (!isBodyReplaySafe(options.body)) {
         throw err;
       }
@@ -399,7 +399,8 @@ async function fetchWithTlsFallback(url, options, proxyUrl, forceFreshSocket = f
     // Stale keep-alive recovery: a pooled socket died before returning headers. Replay
     // once on the fresh-socket dispatcher instead of waiting out the connect timeout.
     if (
-      !proxyUrl
+      !options.noReplay
+      && !proxyUrl
       && !forceFreshSocket
       && !options.directFetch
       && !options.signal?.aborted
@@ -530,6 +531,7 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
       try {
         return await fetchWithTlsFallback(url, options, proxyUrl, forceFreshSocket);
       } catch (proxyError) {
+        if (options.noReplay) throw proxyError;
         if (proxyOptions?.strictProxy === true) {
           throw new Error(`[ProxyFetch] Proxy required but failed (strictProxy=true): ${proxyError.message}`);
         }
@@ -542,6 +544,7 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
       const realIP = await resolveRealIP(parsedUrl.hostname);
       if (realIP) return await createBypassRequest(parsedUrl, realIP, options);
     } catch (error) {
+      if (options.noReplay) throw error;
       console.warn(`[ProxyFetch] MITM bypass failed: ${error.message}`);
     }
   }
@@ -550,6 +553,7 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
     try {
       return await fetchWithTlsFallback(url, options, proxyUrl, forceFreshSocket);
     } catch (proxyError) {
+      if (options.noReplay) throw proxyError;
       // If strictProxy is enabled, fail hard instead of falling back to direct
       if (proxyOptions?.strictProxy === true) {
         throw new Error(`[ProxyFetch] Proxy required but failed (strictProxy=true): ${proxyError.message}`);

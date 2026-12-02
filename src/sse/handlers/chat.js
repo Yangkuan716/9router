@@ -15,7 +15,10 @@ import { DEFAULT_HEADROOM_URL } from "@/lib/headroom/detect";
 import { getTransform as getPxpipeTransform } from "@/lib/pxpipe/loader.js";
 import { appendPxpipeEvent } from "@/lib/pxpipe/events.js";
 import { errorResponse, unavailableResponse } from "open-sse/utils/error.js";
+import { codexAccountData } from "@/sse/services/codexAccount.js";
+import { getCodexAccountId } from "open-sse/services/usage/codex.js";
 import { upstreamResponseHeaders } from "open-sse/utils/upstreamHeaders.js";
+import { markExecutionNotStarted, markExecutionNotReplayable, requiresReplayProtection } from "open-sse/utils/replaySafety.js";
 import { handleComboChat, handleFusionChat, detectRequiredCapabilities } from "open-sse/services/combo.js";
 import { augmentModelsWithCapacityAdapter, withCapacityAdapterStripping, getActiveAdapterStrategy } from "open-sse/services/capacityAdapter.js";
 import { handleBypassRequest } from "open-sse/utils/bypassHandler.js";
@@ -264,6 +267,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
   }
 
   const { provider, model } = modelInfo;
+  const noReplay = requiresReplayProtection(provider);
 
   // Routing shown in the unified "▶" line (client model → provider/model)
 
@@ -285,14 +289,14 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
         const errorMsg = lastError || credentials.lastError || "Unavailable";
         const status = HTTP_STATUS.SERVICE_UNAVAILABLE;
         log.warn("CHAT", `[${provider}/${model}] ${errorMsg} (${credentials.retryAfterHuman})`);
-        return unavailableResponse(status, `[${provider}/${model}] ${errorMsg}`, credentials.retryAfter, credentials.retryAfterHuman, lastHeaders);
+        return markExecutionNotStarted(unavailableResponse(status, `[${provider}/${model}] ${errorMsg}`, credentials.retryAfter, credentials.retryAfterHuman, lastHeaders));
       }
       if (excludeConnectionIds.size === 0) {
         log.warn("AUTH", `No active credentials for provider: ${provider}`);
-        return errorResponse(HTTP_STATUS.NOT_FOUND, `No active credentials for provider: ${provider}`);
+        return markExecutionNotStarted(errorResponse(HTTP_STATUS.NOT_FOUND, `No active credentials for provider: ${provider}`));
       }
       log.warn("CHAT", "No more accounts available", { provider });
-      return errorResponse(lastStatus || HTTP_STATUS.SERVICE_UNAVAILABLE, lastError || "All accounts unavailable", lastHeaders);
+      return markExecutionNotStarted(errorResponse(lastStatus || HTTP_STATUS.SERVICE_UNAVAILABLE, lastError || "All accounts unavailable", lastHeaders));
     }
 
     // Account selection shown in the unified "▶" line (acc:...)
@@ -313,6 +317,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
     const providerThinking = (chatSettings.providerThinking || {})[provider] || null;
     const result = await handleChatCore({
       body: { ...body, model: `${provider}/${model}` },
+      signal: request?.signal,
       modelInfo: { provider, model },
       credentials: refreshedCredentials,
       log,
@@ -348,7 +353,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
         await updateProviderCredentials(credentials.connectionId, {
           ...newCreds,
           existingProviderSpecificData: credentials.providerSpecificData,
-          testStatus: "active"
+          ...(provider !== "codex" && { testStatus: "active" })
         });
       },
       onRequestSuccess: async () => {
@@ -358,7 +363,9 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
       }
     });
 
-    if (result.success) return result.response;
+    if (result.success) return noReplay ? markExecutionNotReplayable(result.response) : result.response;
+    if (request?.signal?.aborted || (noReplay && !result.replaySafe)) return markExecutionNotReplayable(result.response);
+    if (noReplay) markExecutionNotStarted(result.response);
 
     // Antigravity 409/429: refresh live quota to get exact resetAt before locking
     let quotaResetMs = null;
@@ -373,9 +380,11 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
 
     // Exhausted Antigravity model is blocked only in RAM cache until upstream resetAt.
     // Do not persist a modelLock_* for this path.
+    const codexQuota = provider === "codex" && result.codexQuota
+      ? { ...result.codexQuota, accountId: getCodexAccountId(codexAccountData(refreshedCredentials)) } : null;
     const shouldFallback = provider === "antigravity" && quotaResetMs
       ? true
-      : (await markAccountUnavailable(credentials.connectionId, result.status, result.error, provider, model, resetsAtMs)).shouldFallback;
+      : (await markAccountUnavailable(credentials.connectionId, result.status, result.error, provider, model, resetsAtMs, codexQuota)).shouldFallback;
 
     if (shouldFallback) {
       log.warn("FALLBACK", `⇄ ACC:${credentials.connectionName} UNAVAILABLE (${result.status}) → NEXT ACCOUNT`);

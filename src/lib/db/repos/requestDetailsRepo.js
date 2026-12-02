@@ -4,7 +4,6 @@ import { parseJson, stringifyJson } from "../helpers/jsonCol.js";
 const DEFAULT_MAX_RECORDS = 200;
 const DEFAULT_BATCH_SIZE = 20;
 const DEFAULT_FLUSH_INTERVAL_MS = 5000;
-const DEFAULT_MAX_JSON_SIZE = 5 * 1024;
 const CONFIG_CACHE_TTL_MS = 5000;
 
 let cachedConfig = null;
@@ -16,30 +15,16 @@ async function getObservabilityConfig() {
     const { getSettings } = await import("./settingsRepo.js");
     const settings = await getSettings();
     const envRequestLogs = process.env.ENABLE_REQUEST_LOGS;
-    if (envRequestLogs !== undefined) {
-      const enabled = envRequestLogs.toLowerCase() === "true";
-      cachedConfig = {
-        enabled,
-        maxRecords: settings.observabilityMaxRecords || parseInt(process.env.OBSERVABILITY_MAX_RECORDS || String(DEFAULT_MAX_RECORDS), 10),
-        batchSize: settings.observabilityBatchSize || parseInt(process.env.OBSERVABILITY_BATCH_SIZE || String(DEFAULT_BATCH_SIZE), 10),
-        flushIntervalMs: settings.observabilityFlushIntervalMs || parseInt(process.env.OBSERVABILITY_FLUSH_INTERVAL_MS || String(DEFAULT_FLUSH_INTERVAL_MS), 10),
-        maxJsonSize: (settings.observabilityMaxJsonSize || parseInt(process.env.OBSERVABILITY_MAX_JSON_SIZE || "5", 10)) * 1024,
-      };
-      cachedConfigTs = Date.now();
-      return cachedConfig;
-    }
-    const envFallback = process.env.OBSERVABILITY_ENABLED !== "false";
-    const uiFlag = typeof settings.enableObservability === "boolean";
-    const enabled = uiFlag
-      ? settings.enableObservability
-      : envFallback;
+    const enabled = envRequestLogs !== undefined
+      ? envRequestLogs.toLowerCase() === "true"
+      : typeof settings.enableObservability === "boolean"
+        ? settings.enableObservability : process.env.OBSERVABILITY_ENABLED !== "false";
 
     cachedConfig = {
       enabled,
       maxRecords: settings.observabilityMaxRecords || parseInt(process.env.OBSERVABILITY_MAX_RECORDS || String(DEFAULT_MAX_RECORDS), 10),
       batchSize: settings.observabilityBatchSize || parseInt(process.env.OBSERVABILITY_BATCH_SIZE || String(DEFAULT_BATCH_SIZE), 10),
       flushIntervalMs: settings.observabilityFlushIntervalMs || parseInt(process.env.OBSERVABILITY_FLUSH_INTERVAL_MS || String(DEFAULT_FLUSH_INTERVAL_MS), 10),
-      maxJsonSize: (settings.observabilityMaxJsonSize || parseInt(process.env.OBSERVABILITY_MAX_JSON_SIZE || "5", 10)) * 1024,
     };
   } catch {
     cachedConfig = {
@@ -47,7 +32,6 @@ async function getObservabilityConfig() {
       maxRecords: DEFAULT_MAX_RECORDS,
       batchSize: DEFAULT_BATCH_SIZE,
       flushIntervalMs: DEFAULT_FLUSH_INTERVAL_MS,
-      maxJsonSize: DEFAULT_MAX_JSON_SIZE,
     };
   }
   cachedConfigTs = Date.now();
@@ -58,17 +42,7 @@ let writeBuffer = [];
 let flushTimer = null;
 let isFlushing = false;
 
-function sanitizeHeaders(headers) {
-  if (!headers || typeof headers !== "object") return {};
-  const sensitiveKeys = ["authorization", "x-api-key", "cookie", "token", "api-key"];
-  const sanitized = { ...headers };
-  for (const key of Object.keys(sanitized)) {
-    if (sensitiveKeys.some((s) => key.toLowerCase().includes(s))) delete sanitized[key];
-  }
-  return sanitized;
-}
-
-export const __test__ = { sanitizeHeaders };
+export const __test__ = { safeDetail };
 
 function generateDetailId(model) {
   const timestamp = new Date().toISOString();
@@ -77,12 +51,23 @@ function generateDetailId(model) {
   return `${timestamp}-${random}-${modelPart}`;
 }
 
-function truncateField(obj, maxSize) {
-  const str = JSON.stringify(obj || {});
-  if (str.length > maxSize) {
-    return { _truncated: true, _originalSize: str.length, _preview: str.substring(0, 200) };
-  }
-  return obj || {};
+function safeDetail(item) {
+  if (!item || !Object.keys(item).length) return {};
+  const numbers = (value, keys) => Object.fromEntries(keys
+    .filter((key) => Number.isFinite(value?.[key]) && value[key] >= 0)
+    .map((key) => [key, value[key]]));
+  return {
+    id: item.id, provider: item.provider, model: item.model, connectionId: item.connectionId,
+    timestamp: item.timestamp, status: item.status,
+    latency: numbers(item.latency, ["ttft", "total"]),
+    tokens: item.tokens ? { ...numbers(item.tokens, ["prompt_tokens", "input_tokens", "completion_tokens", "output_tokens", "cached_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "reasoning_tokens", "total_tokens"]),
+      ...(item.tokens?.estimated === true ? { estimated: true } : {}) } : undefined,
+    request: { redacted: true },
+    providerRequest: { redacted: true },
+    providerResponse: { redacted: true },
+    response: { redacted: true },
+    pxpipe: item.pxpipe ? { ...numbers(item.pxpipe, ["tokensBeforeEst", "tokensAfterEst", "savedPct", "imageCount", "durationMs"]), applied: item.pxpipe.applied === true } : undefined,
+  };
 }
 
 async function flushToDatabase() {
@@ -100,9 +85,8 @@ async function flushToDatabase() {
         for (const item of items) {
           if (!item.id) item.id = generateDetailId(item.model);
           if (!item.timestamp) item.timestamp = new Date().toISOString();
-          if (item.request?.headers) item.request.headers = sanitizeHeaders(item.request.headers);
 
-          const record = {
+          const record = safeDetail({
             id: item.id,
             provider: item.provider || null,
             model: item.model || null,
@@ -111,24 +95,20 @@ async function flushToDatabase() {
             status: item.status || null,
             latency: item.latency || {},
             tokens: item.tokens || {},
-            request: truncateField(item.request, config.maxJsonSize),
-            providerRequest: truncateField(item.providerRequest, config.maxJsonSize),
-            providerResponse: truncateField(item.providerResponse, config.maxJsonSize),
-            response: truncateField(item.response, config.maxJsonSize),
             pxpipe: item.pxpipe || undefined,
-          };
+          });
 
           db.run(
             `INSERT INTO requestDetails(id, timestamp, provider, model, connectionId, status, data) VALUES(?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET timestamp = excluded.timestamp, provider = excluded.provider, model = excluded.model, connectionId = excluded.connectionId, status = excluded.status, data = excluded.data`,
             [record.id, record.timestamp, record.provider, record.model, record.connectionId, record.status, stringifyJson(record)]
           );
         }
-
+        const maxRecords = Number.isSafeInteger(config.maxRecords) && config.maxRecords > 0 ? config.maxRecords : DEFAULT_MAX_RECORDS;
         const cnt = db.get(`SELECT COUNT(*) as c FROM requestDetails`);
-        if (cnt && cnt.c > config.maxRecords) {
+        if (cnt && cnt.c > maxRecords) {
           db.run(
             `DELETE FROM requestDetails WHERE id IN (SELECT id FROM requestDetails ORDER BY timestamp ASC LIMIT ?)`,
-            [cnt.c - config.maxRecords]
+            [cnt.c - maxRecords]
           );
         }
       });
@@ -184,7 +164,7 @@ export async function getRequestDetails(filter = {}) {
     `SELECT data FROM requestDetails ${where} ORDER BY timestamp DESC LIMIT ? OFFSET ?`,
     [...params, pageSize, offset]
   );
-  const details = rows.map((r) => parseJson(r.data, {}));
+  const details = rows.map((r) => safeDetail(parseJson(r.data, {})));
 
   return {
     details,
@@ -201,24 +181,24 @@ export async function getDistinctProviders() {
 export async function getRequestDetailById(id) {
   const db = await getAdapter();
   const row = db.get(`SELECT data FROM requestDetails WHERE id = ?`, [id]);
-  return row ? parseJson(row.data, null) : null;
+  return row ? safeDetail(parseJson(row.data, {})) : null;
 }
 
-const _shutdownHandler = async () => {
+export async function flushRequestDetails() {
   if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
   if (writeBuffer.length > 0) await flushToDatabase();
-};
+}
 
 function ensureShutdownHandler() {
-  process.off("beforeExit", _shutdownHandler);
-  process.off("SIGINT", _shutdownHandler);
-  process.off("SIGTERM", _shutdownHandler);
-  process.off("exit", _shutdownHandler);
+  process.off("beforeExit", flushRequestDetails);
+  process.off("SIGINT", flushRequestDetails);
+  process.off("SIGTERM", flushRequestDetails);
+  process.off("exit", flushRequestDetails);
 
-  process.on("beforeExit", _shutdownHandler);
-  process.on("SIGINT", _shutdownHandler);
-  process.on("SIGTERM", _shutdownHandler);
-  process.on("exit", _shutdownHandler);
+  process.on("beforeExit", flushRequestDetails);
+  process.on("SIGINT", flushRequestDetails);
+  process.on("SIGTERM", flushRequestDetails);
+  process.on("exit", flushRequestDetails);
 }
 
 ensureShutdownHandler();

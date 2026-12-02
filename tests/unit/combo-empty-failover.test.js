@@ -325,29 +325,29 @@ describe("combo fall-through per client format (real combo.js + streaming pipeli
         expect(tried).toEqual(["openai/m0"]);
         expect(out).toContain("from-m0");
       });
-      it("empty-content first member (role + stop), good second → falls through", async () => {
+      it("empty-content first member is returned without replay", async () => {
         const { out, tried } = await combo([[ROLE, STOP, DONE], [ROLE, C("from-m1"), STOP, DONE]], fmt);
-        expect(tried).toEqual(["openai/m0", "openai/m1"]);
-        expect(out).toContain("from-m1");
+        expect(tried).toEqual(["openai/m0"]);
+        expect(out).not.toContain("from-m1");
       });
-      it("zero-byte first member, good second → falls through", async () => {
+      it("zero-byte first member is returned without replay", async () => {
         const { out, tried } = await combo([[], [ROLE, C("from-m1"), STOP, DONE]], fmt);
-        expect(tried).toEqual(["openai/m0", "openai/m1"]);
-        expect(out).toContain("from-m1");
+        expect(tried).toEqual(["openai/m0"]);
+        expect(out).not.toContain("from-m1");
       });
-      it("all members empty → every member is tried, the last one is returned as-is", async () => {
+      it("empty response is returned without replay", async () => {
         const { out, tried } = await combo([[ROLE, STOP, DONE], [ROLE, STOP, DONE]], fmt);
-        expect(tried).toEqual(["openai/m0", "openai/m1"]);
+        expect(tried).toEqual(["openai/m0"]);
         expect(out).not.toContain("from-m");
       });
       it("a tool call counts as content", async () => {
         const { tried } = await combo([[ROLE, TOOL, DONE], [ROLE, C("from-m1"), STOP, DONE]], fmt);
         expect(tried).toEqual(["openai/m0"]);
       });
-      it("reasoning-only first member falls through", async () => {
+      it("reasoning-only first member is returned without replay", async () => {
         const { out, tried } = await combo([[ROLE, REASONING, STOP, DONE], [ROLE, C("from-m1"), STOP, DONE]], fmt);
-        expect(tried).toEqual(["openai/m0", "openai/m1"]);
-        expect(out).toContain("from-m1");
+        expect(tried).toEqual(["openai/m0"]);
+        expect(out).not.toContain("from-m1");
       });
     });
   }
@@ -373,20 +373,20 @@ describe("combo fall-through per client format (real combo.js + streaming pipeli
       expect(tried).toEqual(["openai/m0"]);
       expect(out).toContain("from-m0");
     });
-    it("empty first (created → completed), good second → falls through", async () => {
+    it("empty completed Responses stream is returned without replay", async () => {
       const { out, tried } = await combo([[CREATED, COMPLETED], [CREATED, TEXT("from-m1"), COMPLETED]], RESP);
-      expect(tried).toEqual(["openai/m0", "openai/m1"]);
-      expect(out).toContain("from-m1");
+      expect(tried).toEqual(["openai/m0"]);
+      expect(out).not.toContain("from-m1");
     });
-    it("zero-byte first (response.failed terminal) → falls through, the failure is not forwarded", async () => {
+    it("zero-byte Responses stream is returned without replay", async () => {
       const { out, tried } = await combo([[], [CREATED, TEXT("from-m1"), COMPLETED]], RESP);
-      expect(tried).toEqual(["openai/m0", "openai/m1"]);
-      expect(out).toContain("from-m1");
+      expect(tried).toEqual(["openai/m0"]);
+      expect(out).not.toContain("from-m1");
       expect(out).not.toContain("response.failed");
     });
-    it("a function_call item counts as content; reasoning-only does not", async () => {
+    it("function-call and reasoning Responses streams are returned without replay", async () => {
       expect((await combo([[CREATED, FC, COMPLETED], [CREATED, TEXT("from-m1"), COMPLETED]], RESP)).tried).toEqual(["openai/m0"]);
-      expect((await combo([[CREATED, REASON, COMPLETED], [CREATED, TEXT("from-m1"), COMPLETED]], RESP)).tried).toEqual(["openai/m0", "openai/m1"]);
+      expect((await combo([[CREATED, REASON, COMPLETED], [CREATED, TEXT("from-m1"), COMPLETED]], RESP)).tried).toEqual(["openai/m0"]);
     });
     it("response.incomplete (content_filter) is NOT retried", async () => {
       const { out, tried } = await combo([[CREATED, FILTERED], [CREATED, TEXT("from-m1"), COMPLETED]], RESP);

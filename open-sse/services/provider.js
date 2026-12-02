@@ -31,6 +31,14 @@ export function resolveOpenAICompatibleApiType(provider, credentials = null) {
   return typeof provider === "string" && provider.includes("responses") ? "responses" : "chat";
 }
 
+export function buildOpenAICompatibleUrl(provider, credentials = null) {
+  const baseUrl = credentials?.providerSpecificData?.baseUrl || OPENAI_COMPAT_BASE;
+  const url = new URL(baseUrl);
+  const base = url.pathname.replace(/\/+$/, "").replace(/\/(?:chat\/completions|responses)$/, "");
+  url.pathname = `${base}${resolveOpenAICompatibleApiType(provider, credentials) === "responses" ? "/responses" : "/chat/completions"}`;
+  return url.toString();
+}
+
 // Detect request format from body structure
 export function detectFormat(body) {
   // OpenAI Responses API: has input (array or string) instead of messages[]

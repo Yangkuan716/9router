@@ -130,6 +130,7 @@ const NATIVE_ONLY_FORMATS = new Set(["gemini-level", "gemini-budget", "claude-bu
 // Self-hosted gateways (vLLM/SGLang) validate thinking.budget_tokens; first-party
 // DeepSeek ignores it. Only dynamic compat nodes opt into the passthrough.
 const isOpenAICompatibleNode = (provider) => String(provider || "").startsWith("openai-compatible-");
+const isNativeResponsesProvider = (provider) => provider === "openai" || provider === "codex" || isOpenAICompatibleNode(provider);
 
 function resolveFormat(targetFormat, model, provider) {
   if (targetFormat === "commandcode") return "commandcode";
@@ -142,7 +143,7 @@ function resolveFormat(targetFormat, model, provider) {
     : null;
   if (transportFmt) return transportFmt;
   const providerFmt = provider ? PROVIDERS[provider]?.thinkingFormat : null;
-  if (providerFmt) return providerFmt;
+  if (providerFmt) return targetFormat === "openai-responses" && providerFmt === "openai" && isNativeResponsesProvider(provider) ? "openai-responses" : providerFmt;
   const caps = getCapabilitiesForModel(provider, model);
   if (targetFormat === "antigravity") {
     if (caps.thinkingFormat === "claude-adaptive") return "gemini-level";
@@ -150,9 +151,9 @@ function resolveFormat(targetFormat, model, provider) {
   }
   const isOpenAIWire = targetFormat === "openai" || targetFormat === "openai-responses";
   if (caps.thinkingFormat && !(isOpenAIWire && NATIVE_ONLY_FORMATS.has(caps.thinkingFormat))) {
-    return caps.thinkingFormat;
+    return targetFormat === "openai-responses" && caps.thinkingFormat === "openai" && isNativeResponsesProvider(provider) ? "openai-responses" : caps.thinkingFormat;
   }
-  return FORMAT_TO_NATIVE[targetFormat] || "openai";
+  return targetFormat === "openai-responses" && isNativeResponsesProvider(provider) ? "openai-responses" : (FORMAT_TO_NATIVE[targetFormat] || "openai");
 }
 
 // Convert unified config to a budget number (for budget-based formats).
@@ -178,6 +179,7 @@ function toLevel(cfg) {
 }
 
 function normalizeOpenAILevel(level, supportedLevels) {
+  if (!supportedLevels?.length) return level;
   if (level !== "max" && level !== "ultra") return level;
   if (supportedLevels?.includes(level)) return level;
   if (level === "ultra" && supportedLevels?.includes("max")) return "max";
@@ -273,7 +275,7 @@ function stripAll(body) {
 }
 
 // Apply unified thinking config to body in the resolved provider-native format.
-function applyFormat(fmt, body, cfg, caps, supportedLevels, display, model = "", budgetPassthrough = false) {
+function applyFormat(fmt, body, cfg, caps, supportedLevels, display, model = "", budgetPassthrough = false, nativeResponses = false) {
   const none = cfg.mode === "none";
   const canDisable = caps.thinkingCanDisable !== false;
   // Model cannot disable thinking → clamp "none" to minimal effort instead.
@@ -290,14 +292,14 @@ function applyFormat(fmt, body, cfg, caps, supportedLevels, display, model = "",
       // The Responses API nests effort: reasoning:{effort,summary}. A top-level
       // reasoning_effort is rejected by strict upstreams (Meta: "unknown
       // parameter `reasoning_effort`"). "none" is expressed by omitting reasoning.
-      if (none && canDisable) { delete body.reasoning; break; }
-      const level = toLevel(eff);
+      if (none && canDisable && !nativeResponses) { delete body.reasoning; break; }
+      const level = none && canDisable ? "none" : toLevel(eff);
       if (level) {
         const current = body.reasoning && typeof body.reasoning === "object" && !Array.isArray(body.reasoning)
           ? body.reasoning
           : {};
         body.reasoning = { ...current, effort: normalizeOpenAILevel(level, supportedLevels) };
-        if (!body.reasoning.summary) body.reasoning.summary = "auto";
+        if (!nativeResponses && !body.reasoning.summary) body.reasoning.summary = "auto";
       }
       delete body.reasoning_effort;
       break;
@@ -465,10 +467,13 @@ export function applyThinking(targetFormat, model, body, provider = null, intent
 
   const { cleanModel, override } = parseSuffix(model);
   const cfg = override || intent || extractThinking(body);
-  const caps = getCapabilitiesForModel(provider, cleanModel);
+  let caps = getCapabilitiesForModel(provider, cleanModel);
 
   // Model cannot reason → strip any stray thinking fields.
-  if (!caps.reasoning) {
+  if (!caps.reasoning && isOpenAICompatibleNode(provider) && cfg) {
+    // A custom endpoint's catalog may not know this model; let the endpoint validate it.
+    caps = { ...caps, reasoning: true, thinkingFormat: "openai" };
+  } else if (!caps.reasoning) {
     stripAll(body);
     return body;
   }
@@ -480,7 +485,11 @@ export function applyThinking(targetFormat, model, body, provider = null, intent
   // comes back at all; keep what the client asked for instead of resetting it.
   // An OpenAI-shaped client's ask arrives via the captured intent instead.
   const display = typeof body.thinking?.display === "string" ? body.thinking.display : intent?.display;
+  const reasoning = fmt === "openai-responses" && body.reasoning && typeof body.reasoning === "object" && !Array.isArray(body.reasoning)
+    ? body.reasoning : null;
   stripAll(body);
-  applyFormat(fmt, body, cfg, caps, supportedLevels, display, cleanModel, isOpenAICompatibleNode(provider));
+  if (reasoning) body.reasoning = reasoning;
+  const nativeResponses = isNativeResponsesProvider(provider);
+  applyFormat(fmt, body, cfg, caps, supportedLevels, display, cleanModel, isOpenAICompatibleNode(provider), nativeResponses);
   return body;
 }

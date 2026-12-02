@@ -4,6 +4,7 @@ import { formatRetryAfter, checkFallbackError, isModelLockActive, buildModelLock
 import { MAX_RATE_LIMIT_COOLDOWN_MS } from "open-sse/config/errorConfig.js";
 import { resolveProviderId, FREE_PROVIDERS } from "@/shared/constants/providers.js";
 import { getAntigravityQuotaCache, getAntigravityModelQuota } from "./antigravityQuota.js";
+import { CODEX_QUOTA_RECHECK_INTERVAL_MS, codexQuotaLockPatch, hasCodexQuotaProof, recheckCodexQuotaCandidates } from "./codexQuota.js";
 import * as log from "../utils/logger.js";
 
 // Mutex to prevent race conditions during account selection
@@ -26,6 +27,18 @@ function githubMonthlyResetMs(status, errorText, provider) {
  * @param {string|null} model - Model name for per-model rate limit filtering
  */
 export async function getProviderCredentials(provider, excludeConnectionIds = null, model = null, options = {}) {
+  const initial = await selectProviderCredentials(provider, excludeConnectionIds, model, options);
+  if (!initial?.quotaCandidates) return initial;
+  const { quotaCandidates, ...unavailable } = initial;
+  if (!quotaCandidates.length) return unavailable;
+  await recheckCodexQuotaCandidates(quotaCandidates);
+  const selected = await selectProviderCredentials(provider, excludeConnectionIds, model, options);
+  if (!selected?.quotaCandidates) return selected;
+  const { quotaCandidates: _, ...stillUnavailable } = selected;
+  return stillUnavailable;
+}
+
+async function selectProviderCredentials(provider, excludeConnectionIds, model, options) {
   // Normalize to Set for consistent handling
   const excludeSet = excludeConnectionIds instanceof Set
     ? excludeConnectionIds
@@ -83,12 +96,15 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
     const isAntigravity = providerId === "antigravity";
     const antigravityQuotaCache = isAntigravity && model ? getAntigravityQuotaCache() : null;
 
+    function canUseConnection(c) {
+      if (excludeSet.has(c.id)) return false;
+      const enabled = c.providerSpecificData?.enabledModels;
+      return providerId !== "codex" || !Array.isArray(enabled) || !enabled.length || !requestedModel || enabled.includes(requestedModel);
+    }
+
     // Filter out model-locked, excluded, and Antigravity quota-exhausted connections.
     const availableConnections = connections.filter(c => {
-      if (excludeSet.has(c.id)) return false;
-      if (isModelLockActive(c, model)) return false;
-      const enabled = c.providerSpecificData?.enabledModels;
-      if (providerId === "codex" && Array.isArray(enabled) && enabled.length && requestedModel && !enabled.includes(requestedModel)) return false;
+      if (!canUseConnection(c) || isModelLockActive(c, model)) return false;
       // Antigravity: skip if live quota exhausted for this model
       if (isAntigravity && model && antigravityQuotaCache) {
         const connQuotas = antigravityQuotaCache.get(c.id);
@@ -128,10 +144,19 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
       if (earliest) {
         const earliestConn = lockedConns[0];
         log.warn("AUTH", `${provider} | all ${connections.length} accounts locked for ${model || "all"} (${formatRetryAfter(earliest)}) | lastError=${earliestConn?.lastError?.slice(0, 50)}`);
+        const quotaCandidates = providerId === "codex"
+          ? lockedConns.filter(c => canUseConnection(c) && hasCodexQuotaProof(c, model))
+          : [];
+        const retryAt = quotaCandidates.length
+          ? new Date(Math.min(Date.parse(earliest), Date.now() + CODEX_QUOTA_RECHECK_INTERVAL_MS)).toISOString()
+          : earliest;
         return {
+          ...(providerId === "codex" && { quotaCandidates }),
           allRateLimited: true,
-          retryAfter: earliest,
-          retryAfterHuman: formatRetryAfter(earliest),
+          retryAfter: retryAt,
+          retryAfterHuman: retryAt === earliest
+            ? formatRetryAfter(earliest)
+            : formatRetryAfter(retryAt).replace("reset after", "recheck after"),
           lastError: earliestConn?.lastError || null,
           lastErrorCode: earliestConn?.errorCode || null
         };
@@ -244,7 +269,7 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
  * @param {string|null} model - The specific model that triggered the error
  * @returns {{ shouldFallback: boolean, cooldownMs: number }}
  */
-export async function markAccountUnavailable(connectionId, status, errorText, provider = null, model = null, resetsAtMs = null) {
+export async function markAccountUnavailable(connectionId, status, errorText, provider = null, model = null, resetsAtMs = null, codexQuota = null) {
   if (!connectionId || connectionId === "noauth") return { shouldFallback: false, cooldownMs: 0 };
   const connections = await getProviderConnections({ provider });
   const conn = connections.find(c => c.id === connectionId);
@@ -255,15 +280,15 @@ export async function markAccountUnavailable(connectionId, status, errorText, pr
 
   // Provider-specific precise cooldown (e.g. codex usage_limit_reached resets_at) overrides backoff
   let shouldFallback, cooldownMs, newBackoffLevel;
+  let preciseResetAt;
   if (githubResetAtMs) {
     shouldFallback = true;
     cooldownMs = githubResetAtMs - Date.now();
     newBackoffLevel = 0;
   } else if (resetsAtMs && resetsAtMs > Date.now()) {
     shouldFallback = true;
-    // Antigravity quota API provides exact per-model resetAt. Do not truncate it.
-    cooldownMs = resolveProviderId(provider) === "antigravity"
-      ? resetsAtMs - Date.now()
+    if (resolveProviderId(provider) === "antigravity" || codexQuota) preciseResetAt = resetsAtMs;
+    cooldownMs = preciseResetAt ? resetsAtMs - Date.now()
       : Math.min(resetsAtMs - Date.now(), MAX_RATE_LIMIT_COOLDOWN_MS);
     newBackoffLevel = 0;
   } else {
@@ -274,16 +299,25 @@ export async function markAccountUnavailable(connectionId, status, errorText, pr
   const reason = typeof errorText === "string" ? errorText.slice(0, 200) : "Provider error";
   const lockUpdate = buildModelLockUpdate(githubResetAtMs ? null : model, cooldownMs);
 
-  await updateProviderConnection(connectionId, {
+  const lockKey = Object.keys(lockUpdate)[0];
+  if (preciseResetAt) lockUpdate[lockKey] = new Date(preciseResetAt).toISOString();
+  const errorAt = new Date().toISOString();
+  const patch = {
     ...lockUpdate,
     testStatus: "unavailable",
     lastError: reason,
     errorCode: status,
-    lastErrorAt: new Date().toISOString(),
-    backoffLevel: newBackoffLevel ?? backoffLevel
-  });
+    lastErrorAt: errorAt,
+    backoffLevel: newBackoffLevel ?? backoffLevel,
+  };
+  if (conn?.provider === "codex") {
+    await updateProviderConnection(connectionId, current => current.isActive && current.provider === "codex" ? {
+      ...patch, ...codexQuotaLockPatch(current, model, codexQuota, lockUpdate[lockKey], errorAt),
+    } : null);
+  } else {
+    await updateProviderConnection(connectionId, patch);
+  }
 
-  const lockKey = Object.keys(lockUpdate)[0];
   const connName = conn?.displayName || conn?.name || conn?.email || connectionId.slice(0, 8);
   log.warn("AUTH", `${connName} locked ${lockKey} for ${Math.round(cooldownMs / 1000)}s [${status}]`);
 
@@ -303,7 +337,7 @@ export async function markAccountUnavailable(connectionId, status, errorText, pr
  * @param {object} currentConnection - credentials object (has _connection) or raw connection
  * @param {string|null} model - model that succeeded
  */
-export async function clearAccountError(connectionId, currentConnection, model = null) {
+async function clearProviderError(connectionId, currentConnection, model = null) {
   if (!connectionId || connectionId === "noauth") return;
   const conn = currentConnection._connection || currentConnection;
   const now = Date.now();
@@ -342,6 +376,31 @@ export async function clearAccountError(connectionId, currentConnection, model =
   }
 
   await updateProviderConnection(connectionId, clearObj);
+}
+export async function clearAccountError(connectionId, currentConnection, model = null) {
+  if (!connectionId || connectionId === "noauth") return;
+  const snapshot = currentConnection._connection || currentConnection;
+  if (snapshot.provider !== "codex") return clearProviderError(connectionId, currentConnection, model);
+  const now = Date.now();
+  await updateProviderConnection(connectionId, conn => {
+    if (!conn.isActive) return null;
+    const allLockKeys = Object.keys(conn).filter(key => key.startsWith("modelLock_") && conn[key]);
+    const keysToClear = allLockKeys.filter(key => {
+      if (Date.parse(conn[key]) <= now) return true;
+      return model && (key === `modelLock_${model}` || key === "modelLock___all")
+        && conn[key] === snapshot[key]
+        && (conn[`codexQuotaLock:${key}`]?.id ?? null) === (snapshot[`codexQuotaLock:${key}`]?.id ?? null)
+        && conn.lastErrorAt === snapshot.lastErrorAt;
+    });
+
+    const patch = Object.fromEntries(keysToClear.map(key => [key, null]));
+    for (const key of keysToClear) patch[`codexQuotaLock:${key}`] = null;
+    if (allLockKeys.length === keysToClear.length && conn.lastErrorAt === snapshot.lastErrorAt &&
+      (conn.testStatus === "unavailable" || conn.lastError)) {
+      Object.assign(patch, { testStatus: "active", lastError: null, errorCode: null, lastErrorAt: null, backoffLevel: 0 });
+    }
+    return Object.keys(patch).length ? patch : null;
+  });
 }
 
 /**

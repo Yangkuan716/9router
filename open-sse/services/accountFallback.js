@@ -31,6 +31,10 @@ export function checkFallbackError(status, errorText, backoffLevel = 0, provider
     ? (typeof errorText === "string" ? errorText : JSON.stringify(errorText)).toLowerCase()
     : "";
 
+  if (status === 400 && /(?:invalid|unknown|unsupported) (?:value|parameter|field)|malformed|improperly formed request|context length/.test(lowerError)) {
+    return { shouldFallback: false, cooldownMs: 0, requestScoped: true };
+  }
+
   for (const rule of ERROR_RULES) {
     if (rule.provider && rule.provider !== provider) continue;
     // Text-based rule: match substring in error message
@@ -144,9 +148,8 @@ export function getModelLockKey(model) {
  */
 export function isModelLockActive(connection, model) {
   const key = getModelLockKey(model);
-  const expiry = connection[key] || connection[MODEL_LOCK_ALL];
-  if (!expiry) return false;
-  return new Date(expiry).getTime() > Date.now();
+  const now = Date.now();
+  return Date.parse(connection[key]) > now || Date.parse(connection[MODEL_LOCK_ALL]) > now;
 }
 
 /**

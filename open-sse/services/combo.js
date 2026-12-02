@@ -3,11 +3,13 @@
  */
 
 import { checkFallbackError, formatRetryAfter } from "./accountFallback.js";
-import { unavailableResponse } from "../utils/error.js";
+import { errorResponse, unavailableResponse } from "../utils/error.js";
+import { executionNotReplayable, executionNotStarted, isRejectedBeforeExecution, requiresReplayProtection } from "../utils/replaySafety.js";
 import { getCapabilitiesForModel } from "../providers/capabilities.js";
 import { parseModel } from "./model.js";
-import { extractTextContent } from "../translator/formats/gemini.js";
+import { PROVIDERS } from "../config/providers.js";
 import { peekStreamForContent, reconstructStream, isNoRetryFinish } from "./emptyFailover.js";
+import { extractTextContent } from "../translator/formats/gemini.js";
 import {
   getStickyComboModel,
   setStickyComboModel,
@@ -470,11 +472,17 @@ export async function handleComboChat({
 
   for (let i = 0; i < rotatedModels.length; i++) {
     const modelStr = rotatedModels[i];
+    const { provider } = parseModel(modelStr);
+    // Unknown aliases are conservative; the real route also marks its response.
+    const noReplay = requiresReplayProtection(provider) || !PROVIDERS[provider];
     log.info("COMBO", `Trying model ${i + 1}/${rotatedModels.length}: ${modelStr}`);
 
     try {
       const result = await handleSingleModel(body, modelStr);
       
+      if (executionNotReplayable(result) || (noReplay && (result.ok ||
+          (!executionNotStarted(result) && !isRejectedBeforeExecution(result.status))))) return result;
+
       // Success (2xx). A 2xx is necessary but NOT sufficient: Gemini aborts (e.g.
       // MALFORMED_FUNCTION_CALL) still return 200 and stream empty content, which would
       // otherwise be delivered as a successful empty answer with no failover.
@@ -576,7 +584,6 @@ export async function handleComboChat({
       }
 
       // Check if should fallback to next model
-      const { provider } = parseModel(modelStr);
       const { shouldFallback, cooldownMs, requestScoped } = checkFallbackError(result.status, errorText, 0, provider);
 
       if (!shouldFallback && !requestScoped) {
@@ -613,6 +620,10 @@ export async function handleComboChat({
       if (!lastStatus) lastStatus = result.status;
       log.warn("COMBO", `Model ${modelStr} failed, trying next`, { status: result.status });
     } catch (error) {
+      if (noReplay) {
+        log.warn("COMBO", `Model ${modelStr} failed with unknown execution state`, { error: error.message || String(error) });
+        return errorResponse(502, "Upstream request failed; execution state is unknown");
+      }
       // Catch unexpected exceptions to ensure fallback continues
       if (comboStrategy === "smart" && sessionId && modelStr === activeStickyModel) {
         clearStickyComboSession(comboName, sessionId);

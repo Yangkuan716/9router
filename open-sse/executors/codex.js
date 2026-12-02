@@ -9,20 +9,14 @@ import { normalizeResponsesInput } from "../translator/formats/responsesApi.js";
 import { fetchImageAsBase64 } from "../translator/concerns/image.js";
 import { getModelUpstreamId, getProviderModels } from "../config/providerModels.js";
 import { getThinkingLevels } from "../providers/thinkingLevels.js";
-import { DEFAULT_RETRY_CONFIG, HTTP_STATUS, resolveRetryEntry } from "../config/runtimeConfig.js";
+import { HTTP_STATUS } from "../config/runtimeConfig.js";
 import { dbg } from "../utils/debugLog.js";
 import { resolveSessionId } from "../utils/sessionManager.js";
 import { stripCodexUnsupportedPatterns } from "../utils/codexToolSchema.js";
 
-// SSE error patterns inside 200-OK bodies. Some retry same account first; capacity rotates accounts.
+// Explicit startup rejection can be handled by the account-selection layer.
 const CODEX_SSE_RETRY_PATTERNS = ["server_is_overloaded", "service_unavailable_error"];
 const CODEX_SSE_ACCOUNT_FALLBACK_PATTERNS = ["selected model is at capacity", "model_at_capacity"];
-const CODEX_SSE_USER_OUTPUT_PATTERNS = [
-  "event: response.output_text.delta",
-  "event: response.function_call_arguments.delta",
-  '"type":"response.output_text.delta"',
-  '"type":"response.function_call_arguments.delta"',
-];
 const CODEX_SSE_PEEK_BYTES = 256 * 1024;
 const CODEX_MODEL_CAPACITY_MESSAGE = "Selected model is at capacity. Please try a different model.";
 function isCodexResponsesLiteModel(model) {
@@ -190,6 +184,23 @@ function extractSseErrorMessage(text, fallback) {
   return fallback || CODEX_MODEL_CAPACITY_MESSAGE;
 }
 
+function classifyStartupFrame(frame) {
+  const lines = frame.split(/\r?\n/);
+  const data = lines.filter(line => line.startsWith("data:"))
+    .map(line => line.slice(5).trimStart()).join("\n");
+  try {
+    const payload = JSON.parse(data);
+    const type = lines.find(line => line.startsWith("event:"))?.slice(6).trim() || payload?.type;
+    if (type !== "error" && type !== "response.failed" && !payload?.error) return null;
+    const error = payload?.error || payload?.response?.error || payload;
+    const lower = [error?.code, error?.type, error?.message, typeof error === "string" ? error : null]
+      .filter(Boolean).join(" ").toLowerCase();
+    const accountFallback = CODEX_SSE_ACCOUNT_FALLBACK_PATTERNS.find(pattern => lower.includes(pattern));
+    const matched = accountFallback || CODEX_SSE_RETRY_PATTERNS.find(pattern => lower.includes(pattern));
+    return matched ? { matched, accountFallback: !!accountFallback, message: extractSseErrorMessage(frame, matched) } : null;
+  } catch { return null; }
+}
+
 function codexSseErrorResponse(status, message) {
   return new Response(JSON.stringify({
     error: {
@@ -288,95 +299,83 @@ export class CodexExecutor extends BaseExecutor {
       await this.prefetchImages(args.body);
     }
 
-    // Retry loop for SSE-level overloaded errors (200 OK body contains event: error)
-    // Reuses 503 retry config — same semantic: upstream temporarily unavailable
-    const retryConfig = { ...DEFAULT_RETRY_CONFIG, ...this.config.retry };
-    const { attempts, delayMs } = resolveRetryEntry(retryConfig[503]);
-    let attempt = 0;
-    while (true) {
-      const result = await super.execute(args);
-      const peek = await this._peekSseTransientError(result.response);
-      if (!peek.matched) {
-        // Replace body with re-assembled stream (prefix bytes already read + rest)
-        if (peek.replacementBody) {
-          result.response = new Response(peek.replacementBody, {
-            status: result.response.status,
-            statusText: result.response.statusText,
-            headers: result.response.headers,
-          });
-        }
-        return result;
-      }
-      if (peek.accountFallback) {
-        args.log?.warn?.("RETRY", `CODEX | SSE account fallback "${peek.message}"`);
-        result.response = codexSseErrorResponse(HTTP_STATUS.SERVICE_UNAVAILABLE, peek.message || CODEX_MODEL_CAPACITY_MESSAGE);
-        return result;
-      }
-      if (attempt >= attempts) {
-        args.log?.warn?.("RETRY", `CODEX | SSE overloaded "${peek.matched}" — retries exhausted (${attempt}/${attempts})`);
-        result.response = codexSseErrorResponse(HTTP_STATUS.SERVICE_UNAVAILABLE, peek.message || peek.matched);
-        return result;
-      }
-      attempt++;
-      args.log?.debug?.("RETRY", `CODEX | SSE "${peek.matched}" retry ${attempt}/${attempts} after ${delayMs / 1000}s`);
-      dbg("CODEX", `SSE overloaded "${peek.matched}" → retry ${attempt}/${attempts} in ${delayMs}ms`);
-      await new Promise(r => setTimeout(r, delayMs));
+    const result = await super.execute(args);
+    const peek = await this._peekSseTransientError(result.response, args.signal);
+    if (peek.matched) {
+      args.log?.warn?.("RETRY", `CODEX | SSE account fallback "${peek.message}"`);
+      result.response = codexSseErrorResponse(HTTP_STATUS.SERVICE_UNAVAILABLE, peek.message || peek.matched);
+      result.replaySafe = true;
+    } else if (peek.replacementBody) {
+      result.response = new Response(peek.replacementBody, {
+        status: result.response.status,
+        statusText: result.response.statusText,
+        headers: result.response.headers,
+      });
     }
+    return result;
   }
 
-  // Peek first N bytes of SSE body to detect upstream transient errors.
-  // Returns { matched: string|null, message: string|null, accountFallback: boolean, replacementBody: ReadableStream|null }.
-  // Caller must use replacementBody when no error matched (original body has been read).
-  async _peekSseTransientError(response) {
-    if (!response || !response.ok || !response.body) return { matched: null, message: null, accountFallback: false, replacementBody: null };
+  // Only the first complete frame can establish that generation was rejected.
+  async _peekSseTransientError(response, signal) {
+    if (!response?.ok || !response.body) return { matched: null, replacementBody: null };
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     const chunks = [];
     let text = "";
-    let matched = null;
-    let accountFallback = false;
+    let frameStart = 0;
+    const boundary = /\r?\n\r?\n/g;
+    const abort = () => { reader.cancel(signal.reason).catch(() => {}); };
+    if (signal?.aborted) abort();
+    else signal?.addEventListener("abort", abort, { once: true });
     try {
       while (text.length < CODEX_SSE_PEEK_BYTES) {
         const { done, value } = await reader.read();
-        if (done) break;
+        if (signal?.aborted) throw signal.reason || new DOMException("Request aborted", "AbortError");
+        if (done) {
+          const failure = classifyStartupFrame(text.slice(frameStart));
+          if (failure) { reader.releaseLock(); return { ...failure, replacementBody: null }; }
+          break;
+        }
         chunks.push(value);
         text += decoder.decode(value, { stream: true });
-        const lowerText = text.toLowerCase();
-        const accountHit = CODEX_SSE_ACCOUNT_FALLBACK_PATTERNS.find(p => lowerText.includes(p));
-        if (accountHit) { matched = accountHit; accountFallback = true; break; }
-        const retryHit = CODEX_SSE_RETRY_PATTERNS.find(p => lowerText.includes(p));
-        if (retryHit) { matched = retryHit; break; }
-        if (CODEX_SSE_USER_OUTPUT_PATTERNS.some(p => lowerText.includes(p))) break;
+        boundary.lastIndex = frameStart;
+        let match;
+        let sawData = false;
+        while ((match = boundary.exec(text))) {
+          const frame = text.slice(frameStart, match.index);
+          frameStart = boundary.lastIndex;
+          if (!/^data:/m.test(frame)) continue; // SSE comments, id, retry, or heartbeat without data
+          sawData = true;
+          const failure = classifyStartupFrame(frame);
+          if (failure) {
+            await reader.cancel();
+            reader.releaseLock();
+            return { ...failure, replacementBody: null };
+          }
+          break;
+        }
+        if (sawData) break;
       }
-    } catch (e) {
-      dbg("CODEX", `peek read error: ${e.message}`);
+    } catch (error) {
+      await reader.cancel(error).catch(() => {});
+      reader.releaseLock();
+      throw error;
+    } finally {
+      signal?.removeEventListener("abort", abort);
     }
 
-    if (matched) {
-      try { await reader.cancel(); } catch { /* noop */ }
-      try { reader.releaseLock(); } catch { /* noop */ }
-      return { matched, message: extractSseErrorMessage(text, matched), accountFallback, replacementBody: null };
-    }
-
-    reader.releaseLock();
-
-    // Re-assemble stream: prefix chunks + remaining upstream body
-    const upstream = response.body;
-    let upstreamReader = null;
+    let index = 0;
     const replacementBody = new ReadableStream({
-      start(controller) {
-        for (const c of chunks) controller.enqueue(c);
-        upstreamReader = upstream.getReader();
-      },
       async pull(controller) {
+        if (index < chunks.length) { controller.enqueue(chunks[index++]); return; }
         try {
-          const { done, value } = await upstreamReader.read();
-          if (done) { controller.close(); return; }
-          controller.enqueue(value);
-        } catch (e) { controller.error(e); }
+          const { done, value } = await reader.read();
+          if (done) { reader.releaseLock(); controller.close(); }
+          else controller.enqueue(value);
+        } catch (error) { reader.releaseLock(); controller.error(error); }
       },
-      cancel(reason) {
-        try { upstreamReader?.cancel(reason); } catch { /* noop */ }
+      async cancel(reason) {
+        try { await reader.cancel(reason); } finally { reader.releaseLock(); }
       },
     });
     return { matched: null, message: null, accountFallback: false, replacementBody };
@@ -390,17 +389,16 @@ export class CodexExecutor extends BaseExecutor {
         const err = json?.error;
         if (err?.type === "usage_limit_reached") {
           const now = Date.now();
-          let resetsAtMs = null;
-          if (typeof err.resets_at === "number" && err.resets_at > 0) {
-            const ms = err.resets_at * 1000;
-            if (ms > now) resetsAtMs = ms;
-          }
-          if (!resetsAtMs && typeof err.resets_in_seconds === "number" && err.resets_in_seconds > 0) {
-            resetsAtMs = now + err.resets_in_seconds * 1000;
-          }
-          if (resetsAtMs) {
-            return { status: 429, message: err.message || bodyText, resetsAtMs };
-          }
+          const absolute = Number.isSafeInteger(err.resets_at) ? err.resets_at * 1000 : 0;
+          const relative = Number.isSafeInteger(err.resets_in_seconds) && err.resets_in_seconds > 0
+            ? now + err.resets_in_seconds * 1000 : 0;
+          const candidate = absolute > now ? absolute : relative;
+          const resetsAtMs = candidate > now && candidate <= 8.64e15 ? candidate : null;
+          const limitId = err.limit_id;
+          const quotaPool = limitId == null ? undefined : ({
+            codex: "normal", code_review: "review", codex_review: "review", "gpt-5.3-codex-spark": "spark",
+          })[limitId] ?? "unknown";
+          return { status: response.status, message: err.message || "Codex usage limit reached", resetsAtMs, codexQuota: { pool: quotaPool } };
         }
       } catch { /* fall through to default */ }
     }

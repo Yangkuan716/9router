@@ -71,16 +71,15 @@ describe("custom-server peer header sanitizing", () => {
   // chat.js snapshots every client header into the request detail. Anything that grants
   // access must not survive into a record the dashboard renders and cloud sync uploads.
   it("keeps the peer token out of persisted request details", () => {
-    const sanitized = requestDetails.sanitizeHeaders({
+    const detail = requestDetails.safeDetail({ request: { headers: {
       "x-9r-peer-token": "secret",
       "x-9r-cli-token": "secret",
       "authorization": "Bearer sk-x",
       "x-9r-real-ip": "127.0.0.1",
-    });
+    } } });
 
-    expect(sanitized["x-9r-peer-token"]).toBeUndefined();
-    expect(sanitized["x-9r-cli-token"]).toBeUndefined();
-    expect(sanitized["authorization"]).toBeUndefined();
-    expect(sanitized["x-9r-real-ip"]).toBe("127.0.0.1");
+    expect(detail.request).toEqual({ redacted: true });
+    expect(JSON.stringify(detail)).not.toContain("secret");
+    expect(JSON.stringify(detail)).not.toContain("Bearer sk-x");
   });
 });
