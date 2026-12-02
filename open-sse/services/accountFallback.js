@@ -31,10 +31,12 @@ export function checkFallbackError(status, errorText, backoffLevel = 0, provider
     ? (typeof errorText === "string" ? errorText : JSON.stringify(errorText)).toLowerCase()
     : "";
 
+  if (status === 400 && /(?:invalid|unknown|unsupported) (?:value|parameter|field)|malformed|improperly formed request|context length/.test(lowerError)) {
+    return { shouldFallback: false, cooldownMs: 0, requestScoped: true };
+  }
+
   for (const rule of ERROR_RULES) {
     if (rule.provider && rule.provider !== provider) continue;
-    // Generic error wording does not turn a rejected 400 into an account fault.
-    if (status === 400 && !rule.provider) continue;
     // Text-based rule: match substring in error message
     if (rule.text && lowerError && lowerError.includes(rule.text)) {
       if (rule.backoff) {

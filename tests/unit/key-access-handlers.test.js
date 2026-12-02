@@ -12,6 +12,7 @@ const fx = vi.hoisted(() => ({
 const mocks = vi.hoisted(() => ({
   getProviderCredentials: vi.fn(),
   handleChatCore: vi.fn(),
+  markAccountUnavailable: vi.fn(async () => ({ shouldFallback: false })),
 }));
 
 vi.mock("@/lib/localDb", () => ({
@@ -30,7 +31,7 @@ vi.mock("@/lib/db/repos/apiKeysRepo.js", () => ({ getApiKeyByKey: async (k) => f
 vi.mock("@/lib/usageDb.js", () => ({ saveRequestUsage: vi.fn() }));
 vi.mock("@/sse/services/auth.js", () => ({
   getProviderCredentials: mocks.getProviderCredentials,
-  markAccountUnavailable: vi.fn(async () => ({ shouldFallback: false })),
+  markAccountUnavailable: mocks.markAccountUnavailable,
   clearAccountError: vi.fn(),
   extractApiKey: (request) => {
     const a = request.headers.get("Authorization");
