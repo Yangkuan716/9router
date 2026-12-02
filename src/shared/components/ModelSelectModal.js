@@ -44,10 +44,12 @@ function useLiveProviderModels(isOpen, connectionIds, label) {
 
     let cancelled = false;
     Promise.all(ids.map(async (connectionId) => {
-      const response = await fetch(`/api/providers/${connectionId}/models`, { cache: "no-store" });
-      if (!response.ok) return [];
-      const data = await response.json();
-      return Array.isArray(data.models) ? data.models : [];
+      try {
+        const response = await fetch(`/api/providers/${connectionId}/models`, { cache: "no-store" });
+        if (!response.ok) return [];
+        const data = await response.json();
+        return Array.isArray(data.models) ? data.models : [];
+      } catch { return []; }
     }))
       .then((modelLists) => {
         if (cancelled) return;
@@ -158,6 +160,8 @@ export default function ModelSelectModal({
   const zedModels = useLiveProviderModels(isOpen, zedConnectionIds, "Zed");
   const claudeModels = useLiveProviderModels(isOpen, claudeConnectionIds, "Claude");
   const commandcodeModels = useLiveProviderModels(isOpen, commandcodeConnectionIds, "CommandCode");
+  const openaiModels = useLiveProviderModels(isOpen, liveConnectionIdsByProvider.openai, "OpenAI");
+  const antigravityModels = useLiveProviderModels(isOpen, liveConnectionIdsByProvider.antigravity, "Antigravity");
 
 
   const fetchCombos = async () => {
@@ -238,6 +242,8 @@ export default function ModelSelectModal({
       zed: zedModels,
       claude: claudeModels,
       commandcode: commandcodeModels,
+      openai: openaiModels,
+      antigravity: antigravityModels,
     };
 
     // Kinds where the provider IS the model (no per-model selection needed)
@@ -513,7 +519,7 @@ export default function ModelSelectModal({
     });
 
     return groups;
-  }, [filteredActiveProviders, modelAliases, allProviders, providerNodes, customModels, disabledModels, kindFilter, effectiveConnections, deactivatedProviderIds, cursorModels, clineModels, clinepassModels, zedModels, claudeModels, commandcodeModels]);
+  }, [filteredActiveProviders, modelAliases, allProviders, providerNodes, customModels, disabledModels, kindFilter, effectiveConnections, deactivatedProviderIds, cursorModels, clineModels, clinepassModels, zedModels, claudeModels, commandcodeModels, openaiModels, antigravityModels]);
 
   // Parse search query into structured query (regex, positive tokens, negative tokens)
   const parsedQuery = useMemo(() => parseSearchQuery(searchQuery), [searchQuery]);

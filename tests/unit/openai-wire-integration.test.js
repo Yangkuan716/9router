@@ -14,12 +14,12 @@ const { handleChatCore } = await import("../../open-sse/handlers/chatCore.js");
 const { DefaultExecutor } = await import("../../open-sse/executors/default.js");
 const tools = [{ type: "namespace", name: "mcp__docs", tools: [{ type: "function", name: "lookup", parameters: { type: "object", properties: {} } }] }];
 
-async function run(provider, body, onRequestSuccess) {
+async function run(provider, body, onRequestSuccess, sourceFormatOverride = "openai-responses", credentials = { apiKey: "fixture", providerSpecificData: {} }) {
   return handleChatCore({ body, onRequestSuccess, modelInfo: { provider, model: body.model || "gpt-5" },
-    credentials: { apiKey: "fixture", providerSpecificData: {} }, connectionId: "fixture", sourceFormatOverride: "openai-responses",
+    credentials, connectionId: "fixture", sourceFormatOverride,
     log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() }, rtkEnabled: false, headroomEnabled: false,
     cavemanEnabled: false, ponytailEnabled: false, pxpipeEnabled: false,
-    clientRawRequest: { endpoint: "/v1/responses", body, headers: { accept: body.stream ? "text/event-stream" : "application/json" } },
+    clientRawRequest: { endpoint: sourceFormatOverride === "openai" ? "/v1/chat/completions" : "/v1/responses", body, headers: { accept: body.stream ? "text/event-stream" : "application/json" } },
   });
 }
 
@@ -40,19 +40,72 @@ describe("native and bridged Responses dispatch", () => {
       return { response: new Response(chunks.map(c => `data: ${JSON.stringify(c)}\n\n`).join("") + "data: [DONE]\n\n",
         { headers: { "content-type": "text/event-stream" } }), url: "fixture", headers: {} };
     });
-    const result = await run("openai", { model: "gpt-6-luna", input: "Reply exactly OK.", stream });
+    const result = await run("openai", { model: "gpt-6-luna", messages: [{role: "user", content: "Reply exactly OK."}], stream }, undefined, "openai");
     expect(result.success).toBe(true);
     const raw = await result.response.text();
     const response = stream
-      ? raw.split("\n").filter(l => l.startsWith("data: {")).map(l => JSON.parse(l.slice(6)))
-          .find(e => e.type === "response.completed")?.response
+      ? raw.split("\n").filter(l => l.startsWith("data: {")).map(l => JSON.parse(l.slice(6))).find(e => e.usage?.total_tokens === 124)
       : JSON.parse(raw);
-    expect(response?.usage).toMatchObject({ input_tokens: 120, output_tokens: 4, total_tokens: 124 });
+    expect(response?.usage).toMatchObject(usage);
     expect(saveUsageMock).toHaveBeenCalledTimes(1);
     expect(saveUsageMock).toHaveBeenCalledWith(expect.objectContaining({
       provider: "openai", model: "gpt-6-luna",
       tokens: expect.objectContaining({ prompt_tokens: 120, completion_tokens: 4 }),
     }));
+  });
+
+  it.each([false, true])("passes native OpenAI Responses, tools, continuity and real usage unchanged (stream=%s)", async stream => {
+    const model = "gpt-6-future-test";
+    const body = { model, stream, input: [{ role: "user", content: [{ type: "input_text", text: "hello" }, { type: "input_image", image_url: "data:image/png;base64,YQ==" }, {type: "input_file", file_id: "file_x"} ] }, {type: "reasoning", id: "rs_x", encrypted_content: "blob"}],
+      previous_response_id: "resp_prev", reasoning: {effort: "xhigh", summary: "auto"}, prompt_cache_key: "fixture", store: false, include: ["reasoning.encrypted_content"],
+      tools: [...tools, {type: "custom", name: "apply_patch"}, {type: "function", name: "run", parameters: {type: "object"}}], parallel_tool_calls: true };
+    const usage = {input_tokens: 123, output_tokens: 17, total_tokens: 140, input_tokens_details: {cached_tokens: 80}, output_tokens_details: {reasoning_tokens: 10}};
+    const response = {id: "resp_native", object: "response", status: "completed", model, output: [{type: "reasoning", id: "rs_x", encrypted_content: "blob"}], usage};
+    const event = {type: "response.completed", response, sequence_number: 5};
+    executeMock.mockImplementationOnce(async args => {
+      const executor = new DefaultExecutor("openai");
+      expect(executor.buildUrl(args.model, args.stream, 0, args.credentials)).toBe("https://api.openai.com/v1/responses");
+      expect(args.stream).toBe(stream);
+      expect(executor.transformRequest(args.model, args.body, args.stream, args.credentials)).toEqual(body);
+      return {response: stream ? new Response(`event: response.completed\ndata: ${JSON.stringify(event)}\n\n`, {headers: {"content-type": "text/event-stream"}}) : Response.json(response), url: "fixture", headers: {}};
+    });
+    const result = await run("openai", structuredClone(body));
+    expect(result.success).toBe(true);
+    const raw = await result.response.text();
+    if (stream) expect(raw).toBe(`event: response.completed\ndata: ${JSON.stringify(event)}\n\n`);
+    else expect(JSON.parse(raw)).toEqual(response);
+    expect(saveUsageMock).toHaveBeenCalledWith(expect.objectContaining({tokens: expect.objectContaining({prompt_tokens: 123, completion_tokens: 17, cached_tokens: 80, reasoning_tokens: 10})}));
+  });
+
+  it("isolates simultaneous native Responses and Chat transports on the same credentials", async () => {
+    const credentials = {apiKey: "fixture", providerSpecificData: {}};
+    executeMock.mockImplementation(async args => {
+      await Promise.resolve();
+      const executor = new DefaultExecutor("openai");
+      const url = executor.buildUrl(args.model, args.stream, 0, args.credentials);
+      const sent = executor.transformRequest(args.model, args.body, args.stream, args.credentials);
+      expect(executor.buildHeaders(args.credentials).Authorization).toBe("Bearer fixture");
+      if (sent.input) {
+        expect(url).toBe("https://api.openai.com/v1/responses");
+        expect(sent.stream_options).toBeUndefined();
+        return {response: Response.json({object: "response", id: "resp_test", status: "completed", output: [], usage: {input_tokens: 2, output_tokens: 1, total_tokens: 3}}), url, headers: {}};
+      }
+      expect(url).toBe("https://api.openai.com/v1/chat/completions");
+      expect(sent.stream_options.include_usage).toBe(true);
+      return {response: Response.json({id: "chat_test", choices: [{message: {content: "ok"}}], usage: {prompt_tokens: 2, completion_tokens: 1, total_tokens: 3}}), url, headers: {}};
+    });
+    const results = await Promise.all([run("openai", {model: "gpt-6-test", input: "hello", stream: false}, undefined, "openai-responses", credentials), run("openai", {model: "gpt-6-test", messages: [{role: "user", content: "hello"}], stream: false}, undefined, "openai", credentials)]);
+    expect(results.every(r => r.success)).toBe(true);
+    expect(credentials.runtimeTransport).toBeUndefined();
+  });
+
+  it("does not claim native Responses success when the stream ends without a terminal event", async () => {
+    executeMock.mockResolvedValueOnce({response: new Response('event: response.created\ndata: {"type":"response.created","response":{"id":"resp_test"}}\n\n', {headers: {"content-type": "text/event-stream"}}), url: "fixture", headers: {}});
+    const onRequestSuccess = vi.fn();
+    const result = await run("openai", {model: "gpt-6-test", input: "hello", stream: true}, onRequestSuccess);
+    expect(await result.response.text()).toContain("response.failed");
+    expect(onRequestSuccess).not.toHaveBeenCalled();
+    expect(saveUsageMock).not.toHaveBeenCalled();
   });
 
   it("routes configured OpenAI-compatible Responses input without losing reasoning or cache settings", async () => {
@@ -102,7 +155,7 @@ describe("native and bridged Responses dispatch", () => {
           { functionCall: { id: "namespace-call", name: alias, args: { q: "hello" } } },
           { functionCall: { id: "custom-call", name: "apply_patch", args: { input: "patch content" } } }
         ]
-      }, finishReason: "STOP" }], usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 5 } } };
+      }, finishReason: "STOP" }], usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 5, thoughtsTokenCount: 9, cachedContentTokenCount: 80, totalTokenCount: 114 } } };
       return { response: stream
         ? new Response(`data: ${JSON.stringify(response)}\n\ndata: [DONE]\n\n`, { headers: { "content-type": "text/event-stream" } })
         : Response.json(response), url: "fixture", headers: {} };
@@ -117,6 +170,9 @@ describe("native and bridged Responses dispatch", () => {
       expect.objectContaining({ type: "function_call", namespace: "mcp__docs", name: "lookup", arguments: '{"q":"hello"}' }),
       expect.objectContaining({ type: "custom_tool_call", name: "apply_patch", input: "patch content" })
     ]));
+    const usage = stream ? raw.split("\n").filter(l => l.startsWith("data: {")).map(l => JSON.parse(l.slice(6))).find(e => e.type === "response.completed")?.response?.usage : JSON.parse(raw).usage;
+    expect(usage).toMatchObject({input_tokens: 100, output_tokens: 14, total_tokens: 114, input_tokens_details: {cached_tokens: 80}, output_tokens_details: {reasoning_tokens: 9}});
+    expect(saveUsageMock).toHaveBeenCalledWith(expect.objectContaining({tokens: expect.objectContaining({prompt_tokens: 100, completion_tokens: 14})}));
   });
 
   it.each(["json", "stream", "forced"])("restores the client namespace end-to-end through %s output", async (mode) => {

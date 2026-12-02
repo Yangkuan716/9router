@@ -31,11 +31,11 @@ const USAGE_EXTRACTORS = {
     const total = n(raw.totalTokenCount);
     let candidates = n(raw.candidatesTokenCount);
     // Fallback: derive candidates from total when upstream omits it
-    if (candidates === 0 && total > 0) {
+    if (raw.candidatesTokenCount == null && total > 0) {
       candidates = total - prompt - thoughts;
       if (candidates < 0) candidates = 0;
     }
-    return { promptTokens: prompt, completionTokens: candidates + thoughts, totalTokens: total, cachedTokens: cached, reasoningTokens: thoughts };
+    return { promptTokens: prompt, completionTokens: candidates + thoughts, totalTokens: raw.totalTokenCount ?? prompt + candidates + thoughts, cachedTokens: cached, reasoningTokens: thoughts };
   },
   kiro(raw) {
     const input = n(raw.inputTokens), output = n(raw.outputTokens);

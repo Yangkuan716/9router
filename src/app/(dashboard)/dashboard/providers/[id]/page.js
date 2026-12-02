@@ -36,7 +36,7 @@ const MCODE_LEASE_PROVIDERS = new Set(["minimax-code", "minimax-code-global"]);
 // Providers whose registry list is only an offline fallback: the dashboard
 // renders the live per-connection catalog from GET /api/providers/[id]/models
 // when one resolves, and falls back to the static rows otherwise.
-const LIVE_MODEL_CATALOG_PROVIDERS = new Set(["cursor", "zed", "claude", "commandcode", "antigravity"]);
+const LIVE_MODEL_CATALOG_PROVIDERS = new Set(["cursor", "zed", "claude", "commandcode", "antigravity", "openai"]);
 
 const AUTO_PING_SETTINGS_KEYS = {
   claude: "claudeAutoPing",
@@ -497,35 +497,31 @@ export default function ProviderDetailPage() {
       return;
     }
 
-    const connection = connections.find((item) => item.isActive !== false);
-    if (!connection?.id) {
+    const active = connections.filter(item => item.isActive !== false && item.id);
+    if (!active.length) {
       setLiveModels([]);
-      if (providerId === "zed") setLiveModelsError(null);
+      setLiveModelsError(null);
       return;
     }
-
+    const accountCatalog = providerId === "openai" || providerId === "antigravity";
+    const selected = accountCatalog ? active : active.slice(0, 1);
     let cancelled = false;
-    if (providerId === "zed") setLiveModelsError(null);
-    fetch(`/api/providers/${connection.id}/models`, { cache: "no-store" })
-      .then(async (res) => ({ ok: res.ok, data: await res.json().catch(() => null) }))
-      .then(({ ok, data }) => {
-        if (cancelled) return;
-        if (ok && Array.isArray(data?.models) && data.models.length > 0) {
-          setLiveModels(data.models);
-          if (providerId === "zed" && data?.warning) setLiveModelsError(data.warning);
-          return;
-        }
-        if (providerId === "zed") {
-          setLiveModels([]);
-          setLiveModelsError(data?.warning || data?.error || "Zed returned no live models.");
-        }
-      })
-      .catch(() => {
-        if (!cancelled && providerId === "zed") {
-          setLiveModels([]);
-          setLiveModelsError("Failed to reach the Zed model catalog.");
-        }
-      });
+    setLiveModelsError(null);
+    Promise.all(selected.map(async connection => {
+      try {
+        const res = await fetch(`/api/providers/${connection.id}/models`, { cache: "no-store" });
+        const data = await res.json();
+        return res.ok && Array.isArray(data?.models) ? data : { models: [], warning: data?.error };
+      } catch { return { models: [] }; }
+    })).then(results => {
+      if (cancelled) return;
+      const models = [...new Map(results.flatMap(r => r.models).filter(m => m?.id).map(m => [m.id, m])).values()];
+      setLiveModels(models);
+      if (providerId === "zed" || accountCatalog) {
+        const incomplete = results.some(r => !r.models.length || r.warning);
+        if (incomplete) setLiveModelsError(results.find(r => r.warning)?.warning || "Live catalog incomplete; availability could not be confirmed for every account.");
+      }
+    });
 
     return () => { cancelled = true; };
   }, [providerId, connections]);
@@ -1869,7 +1865,7 @@ export default function ProviderDetailPage() {
             })()}
           </div>
         )}
-        {providerId === "zed" && !!liveModelsError && (
+        {!!liveModelsError && (
           <p className="text-xs text-red-500 mb-3 break-words">{liveModelsError}</p>
         )}
         {renderModelsSection()}

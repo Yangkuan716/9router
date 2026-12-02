@@ -439,7 +439,7 @@ describe("weekly quota isolation from existing quota", () => {
     });
   });
 
-  it("reconciles 5h session quota to 0% when all paid-tier family models are exhausted without clobbering weekly quota", async () => {
+  it("preserves the reported shared quota even when returned per-model rows are exhausted", async () => {
     proxyAwareFetch.mockImplementation(async (url) => {
       if (url.includes(":loadCodeAssist")) {
         return {
@@ -456,8 +456,14 @@ describe("weekly quota isolation from existing quota", () => {
             models: {
               "gemini-3.8-flash-high": {
                 displayName: "Gemini 3.8 Flash (High)",
-                // Exhausted model: no remainingFraction, future resetTime (5h window reset)
+                // An explicit zero is exhausted; absence of a quota fraction is unknown.
+                quotaInfo: { remainingFraction: 0, resetTime: "2026-09-13T12:00:00Z" },
+              },
+              "gemini-new-no-quota": {
                 quotaInfo: { resetTime: "2026-09-13T12:00:00Z" },
+              },
+              "gemini-new-model": {
+                quotaInfo: { remainingFraction: 0.6, resetTime: "2026-09-13T12:00:00Z" },
               },
             },
           }),
@@ -498,13 +504,15 @@ describe("weekly quota isolation from existing quota", () => {
 
     // Per-model quota should show exhausted
     expect(result.quotas["gemini-3.8-flash-high"].remainingPercentage).toBe(0);
+    expect(result.quotas["gemini-new-no-quota"]).toBeUndefined();
+    expect(result.quotas["gemini-new-model"].remainingPercentage).toBe(60);
 
-    // 5h session quota should be reconciled to 0% with the family reset time
+    // A partial model catalog does not establish exhaustion of the shared pool.
     expect(result.quotas.gemini_session).toMatchObject({
-      used: 1000,
+      used: 0,
       total: 1000,
-      remainingPercentage: 0,
-      resetAt: "2026-09-13T12:00:00.000Z",
+      remainingPercentage: 100,
+      resetAt: "2026-09-13T11:00:00.000Z",
     });
 
     // Weekly quota should remain intact and NOT be clobbered to 0% or steal the 5h resetAt

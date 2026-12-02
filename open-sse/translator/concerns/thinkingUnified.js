@@ -5,6 +5,7 @@
 import { getCapabilitiesForModel } from "../../providers/capabilities.js";
 import { getThinkingLevels } from "../../providers/thinkingLevels.js";
 import { PROVIDERS } from "../../providers/index.js";
+import { getModelMeta } from "../../config/providerModels.js";
 import { LEVEL_TO_BUDGET, budgetToLevel, effortToBudget, effortToThinkingLevel } from "./thinking.js";
 
 // Map a target wire-format to its native thinking format (when capability has none).
@@ -470,7 +471,9 @@ export function applyThinking(targetFormat, model, body, provider = null, intent
   let caps = getCapabilitiesForModel(provider, cleanModel);
 
   // Model cannot reason → strip any stray thinking fields.
-  if (!caps.reasoning && isOpenAICompatibleNode(provider) && cfg) {
+  if (!caps.reasoning && provider === "antigravity" && cfg && !/image|imagen/i.test(cleanModel)) {
+    caps = { ...caps, reasoning: true };
+  } else if (!caps.reasoning && cfg && (isOpenAICompatibleNode(provider) || (provider === "openai" && !getModelMeta("openai", cleanModel)))) {
     // A custom endpoint's catalog may not know this model; let the endpoint validate it.
     caps = { ...caps, reasoning: true, thinkingFormat: "openai" };
   } else if (!caps.reasoning) {

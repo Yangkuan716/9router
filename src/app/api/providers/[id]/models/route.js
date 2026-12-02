@@ -5,7 +5,7 @@ import { GEMINI_CONFIG, ZED_HOSTED_CONFIG } from "@/lib/oauth/constants/oauth";
 import { refreshGoogleToken, refreshCodexToken, updateProviderCredentials } from "@/sse/services/tokenRefresh";
 import { resolveOllamaLocalHost } from "open-sse/config/providers.js";
 import { getModelsByProviderId } from "open-sse/config/providerModels.js";
-import { ANTIGRAVITY_IDE_BASE_URL, ANTIGRAVITY_IDE_USER_AGENT, ANTIGRAVITY_IDE_VERSION } from "open-sse/providers/shared.js";
+import { resolveLiveCatalog } from "@/sse/services/liveModelCatalog.js";
 import { resolveKiroModels } from "open-sse/services/kiroModels.js";
 import { resolveKimchiModels } from "open-sse/services/kimchiModels.js";
 import { resolveQoderModels } from "open-sse/services/qoderModels.js";
@@ -257,32 +257,6 @@ const PROVIDER_MODELS_CONFIG = {
       errorLabel: "Failed to fetch Codex models"
     })
   },
-  antigravity: {
-    // Live per-account catalog. fetchAvailableModels returns an object map
-    // { models: { "<id>": { displayName, maxTokens, ... } } }.
-    // Requires the Hub client fingerprint headers, otherwise Google returns 403.
-    url: `${ANTIGRAVITY_IDE_BASE_URL}/v1internal:fetchAvailableModels`,
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "User-Agent": ANTIGRAVITY_IDE_USER_AGENT,
-      "X-Client-Name": "antigravity",
-      "X-Client-Version": ANTIGRAVITY_IDE_VERSION,
-    },
-    authHeader: "Authorization",
-    authPrefix: "Bearer ",
-    body: {},
-    parseResponse: (data) => Object.entries(data?.models || {})
-      .filter(([id, info]) => !info?.isInternal && !id.includes("-disabled") && !id.startsWith("tab_"))
-      .map(([id, info]) => ({
-        id,
-        name: info?.displayName || id,
-        contextLength: info?.maxTokens,
-        maxOutputTokens: info?.maxOutputTokens,
-        isVL: !!info?.supportsImages,
-        isReasoning: !!info?.supportsThinking,
-      }))
-  },
   github: {
     url: "https://api.githubcopilot.com/models",
     method: "GET",
@@ -310,7 +284,6 @@ const PROVIDER_MODELS_CONFIG = {
         }));
     }
   },
-  openai: createOpenAIModelsConfig("https://api.openai.com/v1/models"),
   openrouter: createOpenAIModelsConfig("https://openrouter.ai/api/v1/models"),
   nous: {
     ...createOpenAIModelsConfig(NOUS_MODELS_URL),
@@ -618,6 +591,12 @@ export async function GET(request, { params }) {
 
     if (!connection) {
       return NextResponse.json({ error: "Connection not found" }, { status: 404 });
+    }
+
+    const live = await resolveLiveCatalog(connection);
+    if (live) {
+      if (live.error) return NextResponse.json({ error: live.error }, { status: live.status });
+      return NextResponse.json({ provider: connection.provider, connectionId: connection.id, models: live.models });
     }
 
     if (isOpenAICompatibleProvider(connection.provider)) {

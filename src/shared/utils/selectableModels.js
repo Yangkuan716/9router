@@ -40,7 +40,7 @@ export const NO_AUTH_PROVIDER_IDS = Object.keys(AI_PROVIDERS)
 // Providers with per-account live catalogs via /api/providers/[id]/models.
 // Single source of truth: ModelSelectModal and the CLI-tool cards import this, so a
 // provider supported by that route cannot be missing from just one picker.
-export const LIVE_CATALOG_PROVIDERS = ["cursor", "cline", "clinepass", "zed", "claude", "commandcode"];
+export const LIVE_CATALOG_PROVIDERS = ["cursor", "cline", "clinepass", "zed", "claude", "commandcode", "openai", "antigravity"];
 
 /**
  * Capabilities carried by a live catalog row, when the provider reports any.
@@ -50,22 +50,23 @@ export const LIVE_CATALOG_PROVIDERS = ["cursor", "cline", "clinepass", "zed", "c
  */
 export const liveModelCaps = (model) => {
   if (!model) return undefined;
-  const { isVL, isReasoning, contextLength, maxTokens, thinking_levels } = model;
+  const { isVL, isReasoning, contextLength, maxTokens, maxOutputTokens, thinking_levels } = model;
   const hasLevels = Array.isArray(thinking_levels) && thinking_levels.length > 0;
   if (
     isVL === undefined &&
     isReasoning === undefined &&
     contextLength === undefined &&
     maxTokens === undefined &&
+    maxOutputTokens === undefined &&
     !hasLevels
   ) {
     return undefined;
   }
   return {
-    vision: isVL === true,
-    reasoning: isReasoning === true,
+    ...(isVL !== undefined ? { vision: isVL } : {}),
+    ...(isReasoning !== undefined ? { reasoning: isReasoning } : {}),
     contextWindow: contextLength,
-    maxOutput: maxTokens,
+    maxOutput: maxOutputTokens ?? maxTokens,
     ...(hasLevels ? { thinking_levels } : {}),
   };
 };

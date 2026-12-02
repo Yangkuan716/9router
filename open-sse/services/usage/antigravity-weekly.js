@@ -87,8 +87,9 @@ export function parseWeeklyQuotaSummary(data) {
       // Disabled weekly buckets are truly disabled and skipped.
       if (bucket.disabled === true && isWeekly) continue;
 
+      if (bucket.disabled !== true && (bucket.remainingFraction == null || bucket.remainingFraction === "")) continue;
       const remainingFraction = bucket.disabled === true ? 0 : Number(bucket.remainingFraction);
-      if (!Number.isFinite(remainingFraction)) continue;
+      if (!Number.isFinite(remainingFraction) || remainingFraction < 0 || remainingFraction > 1) continue;
 
       // Match group to a known family
       for (const config of GROUP_CONFIGS) {

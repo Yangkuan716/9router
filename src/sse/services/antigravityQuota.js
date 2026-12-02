@@ -5,6 +5,7 @@
  */
 
 import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
+import { getModelUpstreamId } from "open-sse/config/providerModels.js";
 import { getAntigravityUsage } from "open-sse/services/usage/google.js";
 import * as log from "../utils/logger.js";
 
@@ -75,9 +76,8 @@ export function getAntigravityModelFamily(model) {
 export function getAntigravityModelQuota(quotas, model) {
   if (!quotas || typeof quotas !== "object" || !model) return null;
 
-  const cleanModel = typeof model === "string"
-    ? (model.includes("/") ? model.slice(model.indexOf("/") + 1) : model).replace(/\([^()]+\)\s*$/, "").trim()
-    : "";
+  const requestedModel = typeof model === "string" ? (model.includes("/") ? model.slice(model.indexOf("/") + 1) : model) : "";
+  const cleanModel = requestedModel.replace(/\([^()]+\)\s*$/, "").trim();
 
   const family = getAntigravityModelFamily(cleanModel);
   const candidates = [];
@@ -87,34 +87,9 @@ export function getAntigravityModelQuota(quotas, model) {
     candidates.push(quotas[cleanModel]);
   }
 
-  // 2. Direct tier aliases if base model was passed
-  if (cleanModel === "gemini-4-carbon" && quotas["gemini-4-carbon-high"]) {
-    candidates.push(quotas["gemini-4-carbon-high"]);
-  }
-  if (cleanModel === "gemini-4-argon" && quotas["gemini-4-argon-high"]) {
-    candidates.push(quotas["gemini-4-argon-high"]);
-  }
-  if (cleanModel === "gemini-4-neon" && quotas["gemini-4-neon-high"]) {
-    candidates.push(quotas["gemini-4-neon-high"]);
-  }
-  if (cleanModel === "gemini-4-hydrogen" && quotas["gemini-4-hydrogen-high"]) {
-    candidates.push(quotas["gemini-4-hydrogen-high"]);
-  }
-  if (cleanModel === "claude-sonnet-5-5" && (quotas["claude-sonnet-5-5-medium"] || quotas["claude-sonnet-5-5-high"])) {
-    candidates.push(quotas["claude-sonnet-5-5-medium"] || quotas["claude-sonnet-5-5-high"]);
-  }
-  if (cleanModel === "claude-opus-5-5" && (quotas["claude-opus-5-5-medium"] || quotas["claude-opus-5-5-high"])) {
-    candidates.push(quotas["claude-opus-5-5-medium"] || quotas["claude-opus-5-5-high"]);
-  }
-  if (cleanModel === "gemini-3.8-flash" && quotas["gemini-3.8-flash-medium"]) {
-    candidates.push(quotas["gemini-3.8-flash-medium"]);
-  }
-  if (cleanModel === "gemini-3.7-flash" && quotas["gemini-3.7-flash-medium"]) {
-    candidates.push(quotas["gemini-3.7-flash-medium"]);
-  }
-  if (cleanModel === "gemini-3.6-flash" && quotas["gemini-3.6-flash-medium"]) {
-    candidates.push(quotas["gemini-3.6-flash-medium"]);
-  }
+  // The same upstream ID used by inference is the only alias-derived quota key.
+  const upstreamId = getModelUpstreamId("ag", requestedModel)?.replace(/\([^()]+\)\s*$/, "");
+  if (upstreamId !== cleanModel && quotas[upstreamId]) candidates.push(quotas[upstreamId]);
 
   // 3. Shared family summary buckets (5h session & Weekly)
   if (family === "claude_gpt") {

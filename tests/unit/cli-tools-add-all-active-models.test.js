@@ -229,8 +229,6 @@ describe("live rows carry the provider's capability data through to caps", () =>
 
   it("reports caps for a row that only carries levels", () => {
     expect(liveModelCaps({ id: "m", thinking_levels: ["low", "high"] })).toEqual({
-      vision: false,
-      reasoning: false,
       contextWindow: undefined,
       maxOutput: undefined,
       thinking_levels: ["low", "high"],

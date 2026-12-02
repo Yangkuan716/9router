@@ -63,7 +63,7 @@ describe("Antigravity quota tracker: Gemini 3.6 Flash usage bars", () => {
     });
   });
 
-  it("still filters out internal and non-important models", async () => {
+  it("includes all public models with reported quota and filters internal models", async () => {
     const { getAntigravityUsage } = await import("../../open-sse/services/usage/google.js");
 
     const usage = await getAntigravityUsage("access-token", {});
@@ -73,6 +73,8 @@ describe("Antigravity quota tracker: Gemini 3.6 Flash usage bars", () => {
       "gemini-3.6-flash-high",
       "gemini-3.6-flash-medium",
       "gemini-3.6-flash-low",
+      "gemini-3.5-flash-low",
     ]);
+    expect(usage.quotas["gemini-3.5-flash-low"].remainingPercentage).toBe(90);
   });
 });

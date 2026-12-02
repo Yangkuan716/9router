@@ -32,13 +32,18 @@ describe("toOpenAIUsage", () => {
     expect(u.completion_tokens_details.reasoning_tokens).toBe(10);
   });
 
-  it("gemini fallback: candidates=0 -> derive from total - prompt - thoughts", () => {
+  it("gemini fallback: omitted candidates -> derive from total - prompt - thoughts", () => {
     const u = toOpenAIUsage(
-      { promptTokenCount: 100, candidatesTokenCount: 0, thoughtsTokenCount: 10, totalTokenCount: 150 },
+      { promptTokenCount: 100, thoughtsTokenCount: 10, totalTokenCount: 150 },
       "gemini"
     );
     // candidates derived = 150 - 100 - 10 = 40 ; completion = 40 + 10
     expect(u.completion_tokens).toBe(50);
+  });
+
+  it("gemini preserves an explicitly zero candidate count", () => {
+    const u = toOpenAIUsage({ promptTokenCount: 100, candidatesTokenCount: 0, thoughtsTokenCount: 10, totalTokenCount: 150 }, "gemini");
+    expect(u).toMatchObject({ prompt_tokens: 100, completion_tokens: 10, total_tokens: 150, completion_tokens_details: { reasoning_tokens: 10 } });
   });
 
   it("kiro: input/output straight", () => {

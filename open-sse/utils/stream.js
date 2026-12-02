@@ -62,6 +62,8 @@ export function createSSEStream(options = {}) {
     credentials = null
   } = options;
 
+  const nativeOpenAIResponses = mode === STREAM_MODE.PASSTHROUGH && provider === "openai" && targetFormat === FORMATS.OPENAI_RESPONSES;
+  const exactUsage = provider === "openai" || provider === "antigravity";
   let buffer = "";
   let usage = null;
 
@@ -129,7 +131,7 @@ export function createSSEStream(options = {}) {
     }
 
     const responsesStream = targetFormat === FORMATS.OPENAI_RESPONSES;
-    const status = upstreamFailed || (responsesStream && !openAIResponsesTerminalSeen && !isPassthrough)
+    const status = upstreamFailed || (responsesStream && !openAIResponsesTerminalSeen && (!isPassthrough || nativeOpenAIResponses))
       ? "stream_error" : "ok";
     if (onStreamComplete) {
       onStreamComplete({
@@ -174,7 +176,7 @@ export function createSSEStream(options = {}) {
         }
 
         // Capture Responses API event name to preserve framing in same-format passthrough
-        if (mode === STREAM_MODE.TRANSLATE && targetFormat === FORMATS.OPENAI_RESPONSES && trimmed.startsWith("event:")) {
+        if (targetFormat === FORMATS.OPENAI_RESPONSES && trimmed.startsWith("event:")) {
           currentOpenAIResponsesEvent = trimmed.slice(6).trim();
         }
 
@@ -191,7 +193,7 @@ export function createSSEStream(options = {}) {
             try {
               let parsed = JSON.parse(trimmed.slice(5).trim());
 
-              const idFixed = fixInvalidId(parsed);
+              const idFixed = !nativeOpenAIResponses && fixInvalidId(parsed);
 
               // A fragment that opens a new tool-call index without an id breaks
               // strict OpenAI-compatible clients. Mint/reuse one before the
@@ -219,7 +221,7 @@ export function createSSEStream(options = {}) {
               }
 
               // Strip Azure-specific non-standard fields from streaming chunks
-              if (parsed.prompt_filter_results !== undefined) {
+              if (!nativeOpenAIResponses && parsed.prompt_filter_results !== undefined) {
                 delete parsed.prompt_filter_results;
                 fieldsInjected = true;
               }
@@ -282,16 +284,17 @@ export function createSSEStream(options = {}) {
               }
 
               responsesTerminal = isOpenAIResponsesTerminalEvent(currentOpenAIResponsesEvent, parsed);
+              if (responsesTerminal) openAIResponsesTerminalSeen = true;
               upstreamFailed ||= Boolean(parsed?.error) || ["error", "response.failed", "response.incomplete"].includes(parsed?.type);
 
               const isFinishChunk = parsed.choices?.[0]?.finish_reason;
-              if (isFinishChunk && !hasValidUsage(parsed.usage)) {
+              if (!exactUsage && isFinishChunk && !hasValidUsage(parsed.usage)) {
                 const estimated = estimateUsage(body, totalContentLength, FORMATS.OPENAI);
                 parsed.usage = filterUsageForFormat(estimated, FORMATS.OPENAI);
                 output = `data: ${JSON.stringify(parsed)}\n`;
                 usage = estimated;
                 injectedUsage = true;
-              } else if (isFinishChunk && usage) {
+              } else if (!exactUsage && isFinishChunk && usage) {
                 const buffered = addBufferToUsage(usage);
                 parsed.usage = filterUsageForFormat(buffered, FORMATS.OPENAI);
                 output = `data: ${JSON.stringify(parsed)}\n`;
@@ -448,11 +451,11 @@ export function createSSEStream(options = {}) {
 
             // Inject estimated usage if finish chunk has no valid usage
             const isFinishChunk = item.type === "message_delta" || item.choices?.[0]?.finish_reason;
-            if (state.finishReason && isFinishChunk && !hasValidUsage(item.usage) && totalContentLength > 0) {
+            if (!exactUsage && state.finishReason && isFinishChunk && !hasValidUsage(item.usage) && totalContentLength > 0) {
               const estimated = estimateUsage(body, totalContentLength, sourceFormat);
               item.usage = filterUsageForFormat(estimated, sourceFormat); // Filter + already has buffer
               state.usage = estimated;
-            } else if (state.finishReason && isFinishChunk && state.usage) {
+            } else if (!exactUsage && state.finishReason && isFinishChunk && state.usage) {
               // Add buffer and filter usage for client (but keep original in state.usage for logging)
               const buffered = addBufferToUsage(state.usage);
               item.usage = filterUsageForFormat(buffered, sourceFormat);
@@ -508,7 +511,13 @@ export function createSSEStream(options = {}) {
           // Without it they can hang until timeout and trigger failover.
           // Gemini-family clients (Antigravity, Vertex, Gemini) reject this sentinel with 400 syntax errors.
           const isGeminiFamily = provider === "antigravity" || provider === "gemini" || provider === "vertex";
-          if (!streamDoneSent && !isGeminiFamily) {
+          if (nativeOpenAIResponses && !openAIResponsesTerminalSeen) {
+            upstreamFailed = true;
+            const failedOutput = formatIncompleteOpenAIResponsesStreamFailure();
+            reqLogger?.appendConvertedChunk?.(failedOutput);
+            controller.enqueue(sharedEncoder.encode(failedOutput));
+          }
+          if (!streamDoneSent && !isGeminiFamily && !nativeOpenAIResponses) {
             const doneOutput = "data: [DONE]\n\n";
             reqLogger?.appendConvertedChunk?.(doneOutput);
             controller.enqueue(sharedEncoder.encode(doneOutput));
@@ -618,9 +627,11 @@ export function createSSETransformStreamWithLogger(targetFormat, sourceFormat, p
   });
 }
 
-export function createPassthroughStreamWithLogger(provider = null, reqLogger = null, model = null, connectionId = null, body = null, onStreamComplete = null, apiKey = null, toolNameMap = null) {
+export function createPassthroughStreamWithLogger(provider = null, reqLogger = null, model = null, connectionId = null, body = null, onStreamComplete = null, apiKey = null, toolNameMap = null, sourceFormat = undefined) {
   return createSSEStream({
     mode: STREAM_MODE.PASSTHROUGH,
+    sourceFormat,
+    targetFormat: sourceFormat,
     provider,
     reqLogger,
     toolNameMap,

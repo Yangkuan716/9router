@@ -109,6 +109,9 @@ export class DefaultExecutor extends BaseExecutor {
   }
 
   transformRequest(model, body, stream, credentials) {
+    // Native Responses already has the upstream wire shape. Do not apply Chat-only
+    // parameter rewrites, thinking normalization, or usage trailer options.
+    if (this.provider === "openai" && credentials?.runtimeTransport?.format === "openai-responses") return body;
     let transformed = this.applyNousAttribution(model, body, stream, credentials);
     if (this.provider?.startsWith?.("openai-compatible-") &&
       resolveOpenAICompatibleApiType(this.provider, credentials) !== "responses") {

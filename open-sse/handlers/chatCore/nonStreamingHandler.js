@@ -1,3 +1,4 @@
+import { toOpenAIUsage } from "../../translator/concerns/usage.js";
 import { FORMATS } from "../../translator/formats.js";
 import { needsTranslation } from "../../translator/index.js";
 import { openAICompletionToClaudeMessage } from "../../translator/concerns/claudeMessage.js";
@@ -88,7 +89,9 @@ function openAICompletionToResponses(responseBody, customToolNames = null, names
     usage: {
       input_tokens: usage.prompt_tokens || usage.input_tokens || 0,
       output_tokens: usage.completion_tokens || usage.output_tokens || 0,
-      total_tokens: usage.total_tokens || (usage.prompt_tokens || 0) + (usage.completion_tokens || 0),
+      total_tokens: usage.total_tokens ?? (usage.prompt_tokens || 0) + (usage.completion_tokens || 0),
+      ...(usage.prompt_tokens_details ? { input_tokens_details: usage.prompt_tokens_details } : {}),
+      ...(usage.completion_tokens_details ? { output_tokens_details: usage.completion_tokens_details } : {}),
     },
   };
 }
@@ -156,16 +159,7 @@ export function translateNonStreamingResponse(responseBody, targetFormat, source
       choices: [{ index: 0, message, finish_reason: finishReason }]
     };
 
-    if (usage) {
-      result.usage = {
-        prompt_tokens: (usage.promptTokenCount || 0) + (usage.thoughtsTokenCount || 0),
-        completion_tokens: usage.candidatesTokenCount || 0,
-        total_tokens: usage.totalTokenCount || 0
-      };
-      if (usage.thoughtsTokenCount > 0) {
-        result.usage.completion_tokens_details = { reasoning_tokens: usage.thoughtsTokenCount };
-      }
-    }
+    if (usage) result.usage = toOpenAIUsage(usage, "gemini");
     return result;
   }
 
@@ -333,7 +327,7 @@ export async function handleNonStreamingResponse({ providerResponse, provider, m
     }
   }
 
-  if (translatedResponse?.usage) {
+  if (translatedResponse?.usage && provider !== "openai" && provider !== "antigravity") {
     translatedResponse.usage = filterUsageForFormat(addBufferToUsage(translatedResponse.usage), sourceFormat);
   }
 

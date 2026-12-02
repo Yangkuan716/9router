@@ -23,6 +23,7 @@ import { updateProviderCredentials } from "@/sse/services/tokenRefresh";
 import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
 import { capabilitiesFromServiceKind, getCapabilitiesForModel, aggregateComboCapabilities } from "open-sse/providers/capabilities.js";
 import { getThinkingLevels } from "open-sse/providers/thinkingLevels.js";
+import { resolveLiveCatalog } from "@/sse/services/liveModelCatalog.js";
 
 // Qoder shares one live resolver across intl (qoder) and CN (qoder-cn); the
 // credentials carry the provider id so qoderModels picks the right region's
@@ -69,6 +70,8 @@ function comboSeatCapabilities(seat) {
 // returns { models: [{ id, name? }, ...] } | null on failure.
 // Adding a provider here makes /v1/models prefer the live catalog for it.
 const LIVE_MODEL_RESOLVERS = {
+  openai: resolveLiveCatalog,
+  antigravity: resolveLiveCatalog,
   opencode: async (conn) => {
     try {
       const res = await fetch("https://opencode.ai/zen/v1/models", {
@@ -231,7 +234,7 @@ const MODEL_TYPE_TO_KIND = {
 function modelKind(model) {
   const k = model?.kind || model?.type;
   if (!k) return LLM_KIND;
-  return MODEL_TYPE_TO_KIND[k] || LLM_KIND;
+  return k === "unknown" ? k : MODEL_TYPE_TO_KIND[k] || LLM_KIND;
 }
 
 // For dynamic/unknown model IDs (compatible providers, alias map, custom models)
@@ -499,7 +502,11 @@ export async function buildModelsList(kindFilter, options = {}) {
         || staticAlias
       ).trim();
       const providerModels = PROVIDER_MODELS[staticAlias] || [];
-      const enabledModels = conn?.providerSpecificData?.enabledModels;
+      const accountCatalog = providerId === "openai" || providerId === "antigravity";
+      const providerConnections = accountCatalog ? connections.filter(c => c.provider === providerId) : [conn];
+      const enabledModels = accountCatalog
+        ? providerConnections.flatMap(c => Array.isArray(c.providerSpecificData?.enabledModels) ? c.providerSpecificData.enabledModels : [])
+        : conn?.providerSpecificData?.enabledModels;
       const hasExplicitEnabledModels =
         Array.isArray(enabledModels) && enabledModels.length > 0;
       const isCompatibleProvider =
@@ -511,6 +518,7 @@ export async function buildModelsList(kindFilter, options = {}) {
       );
       let liveModelKindById = new Map();
       let liveCapabilitiesById = new Map();
+      let liveThinkingById = new Map();
 
       let rawModelIds = hasExplicitEnabledModels
         ? Array.from(
@@ -530,21 +538,31 @@ export async function buildModelsList(kindFilter, options = {}) {
       // -thinking/-agentic variants per account). On failure, fall back to
       // whatever rawModelIds already holds.
       const liveResolver = LIVE_MODEL_RESOLVERS[providerId];
-      if (liveResolver && !hasExplicitEnabledModels) {
+      if (liveResolver && (accountCatalog || !hasExplicitEnabledModels)) {
         try {
-          const live = await liveResolver(conn);
+          const live = accountCatalog
+            ? { models: [...new Map((await Promise.all(providerConnections.map(liveResolver))).flatMap(r => r?.models || []).map(m => [m.id, m])).values()] }
+            : await liveResolver(conn);
           if (live?.models?.length) {
             rawModelIds = live.models.map((m) => m.id);
+            if (accountCatalog && hasExplicitEnabledModels) {
+              rawModelIds = rawModelIds.filter(id => enabledModels.includes(id) || enabledModels.includes(`${outputAlias}/${id}`) || enabledModels.includes(`${staticAlias}/${id}`));
+            }
             liveModelKindById = new Map(
               live.models
                 .filter((m) => m?.id)
                 .map((m) => [m.id, modelKind(m)])
             );
             liveCapabilitiesById = new Map(
-              live.models
-                .filter((m) => m?.id && m.capabilities)
-                .map((m) => [m.id, m.capabilities])
+              live.models.filter(m => m?.id && (accountCatalog || m.capabilities)).map(m => [m.id, accountCatalog ? {
+                ...(m.isVL !== undefined ? { vision: m.isVL } : {}),
+                ...(m.isReasoning !== undefined ? { reasoning: m.isReasoning } : {}),
+                ...(Number.isFinite(m.contextLength) ? { contextWindow: m.contextLength } : {}),
+                ...(Number.isFinite(m.maxOutputTokens) ? { maxOutput: m.maxOutputTokens } : {}),
+                ...(m.capabilities && !Array.isArray(m.capabilities) ? m.capabilities : {}),
+              } : m.capabilities])
             );
+            liveThinkingById = new Map(live.models.filter(m => Array.isArray(m.thinking_levels)).map(m => [m.id, m.thinking_levels]));
           }
         } catch (err) {
           console.log(`Live model fetch failed for ${providerId}: ${err?.message || err}`);
@@ -645,7 +663,7 @@ export async function buildModelsList(kindFilter, options = {}) {
           // Live-catalog and service-kind capabilities are usually partial
           // (often just { tools: true }), so fill the gaps from the static
           // table rather than emitting null and leaving clients to guess.
-          if (!Number.isFinite(contextWindow) || !Number.isFinite(maxOutput)) {
+          if (!(accountCatalog && liveModelKindById.has(modelId)) && (!Number.isFinite(contextWindow) || !Number.isFinite(maxOutput))) {
             const fallback = getCapabilitiesForModel(providerId, modelId);
             if (!Number.isFinite(contextWindow)) contextWindow = fallback.contextWindow;
             if (!Number.isFinite(maxOutput)) maxOutput = fallback.maxOutput;
@@ -655,7 +673,7 @@ export async function buildModelsList(kindFilter, options = {}) {
           // Selectable reasoning levels (the set the dashboard picker shows) so clients
           // can build their effort selector from the gateway instead of keeping a
           // per-model table. Omitted when the model has no reasoning.
-          const thinkingLevels = getThinkingLevels(providerId, modelId);
+          const thinkingLevels = liveThinkingById.get(modelId) ?? (accountCatalog && liveModelKindById.has(modelId) ? undefined : getThinkingLevels(providerId, modelId));
           if (Array.isArray(thinkingLevels) && thinkingLevels.length > 0) model.thinking_levels = thinkingLevels;
         }
         models.push(model);
