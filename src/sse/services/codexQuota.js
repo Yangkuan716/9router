@@ -139,13 +139,14 @@ export async function recheckCodexQuota(connection, { afterReset = false } = {})
 
 export async function recheckCodexQuotaCandidates(connections) {
   const now = Date.now();
+  const candidates = new Set(connections.map(accountOf));
   for (const [id, expires] of nextProbeAt) {
-    if (expires <= now && !probes.has(id)) nextProbeAt.delete(id);
+    if (expires <= now && !probes.has(id) && !candidates.has(id)) nextProbeAt.delete(id);
   }
   const eligible = connections.filter(connection => {
     const id = accountOf(connection);
     return probes.has(id) || (nextProbeAt.get(id) ?? 0) <= now;
-  });
+  }).sort((a, b) => (nextProbeAt.get(accountOf(a)) ?? 0) - (nextProbeAt.get(accountOf(b)) ?? 0));
   const accounts = new Set();
   const selected = eligible.filter(connection => {
     const id = accountOf(connection);

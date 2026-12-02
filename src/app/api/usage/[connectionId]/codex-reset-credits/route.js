@@ -167,17 +167,16 @@ export async function POST(request, { params }) {
       if (resume !== true) await finishCodexReset(account, operation, false);
       return failure("unauthorized", "Re-authorize this Codex connection before redeeming.", 401);
     }
-    if (result.status < 300 && result.code === "reset" && (!result.creditId || result.creditId === creditId)) {
+    if (result.status < 300 && ["reset", "already_redeemed"].includes(result.code)) {
       await finishCodexReset(account, operation, true);
       await syncQuota(context);
       return Response.json({
-        code: "reset", reset: true, windows_reset: result.windowsReset,
+        code: result.code, reset: true, windows_reset: result.windowsReset,
         redeemRequestId: operation.requestId, credit: { id: creditId },
       });
     }
-    if (result.status < 500 && ["nothing_to_reset", "no_credit", "already_redeemed"].includes(result.code)) {
-      await finishCodexReset(account, operation, result.code === "already_redeemed");
-      if (result.code === "already_redeemed") await syncQuota(context);
+    if (result.status < 500 && ["nothing_to_reset", "no_credit"].includes(result.code)) {
+      await finishCodexReset(account, operation, false);
       return failure(result.code, "Codex did not apply a reset with the selected credit.", 409);
     }
   } catch (error) {

@@ -12,7 +12,7 @@ vi.mock("@/lib/localDb", () => ({
 
 import { getProviderCredentials, markAccountUnavailable } from "../../src/sse/services/auth.js";
 import { getCodexQuotaAvailability } from "../../open-sse/services/usage/codex.js";
-import { drainCodexQuotaProbes, recheckCodexQuota } from "../../src/sse/services/codexQuota.js";
+import { drainCodexQuotaProbes, recheckCodexQuota, recheckCodexQuotaCandidates } from "../../src/sse/services/codexQuota.js";
 import { CodexExecutor } from "../../open-sse/executors/codex.js";
 import { parseUpstreamError } from "../../open-sse/utils/error.js";
 
@@ -112,6 +112,39 @@ describe("Codex quota recovery", () => {
     // Unproved legacy locks do not get the optimistic recheck hint.
     connection[proof] = null;
     expect((await getProviderCredentials("codex", null, model)).retryAfter).toBe(expiry);
+  });
+
+  it("does not starve the third account when checks arrive exactly at the throttle interval", async () => {
+    await useQuota();
+    const accounts = [connection, ...[1, 2].map(i => {
+      const id = crypto.randomUUID();
+      return { ...connection, id: "other-" + i, providerSpecificData: { chatgptAccountId: id },
+        [proof]: { ...connection[proof], id: crypto.randomUUID(), accountId: id } };
+    })];
+    mocks.read.mockImplementation(async id => accounts.find(c => c.id === id));
+    mocks.write.mockClear();
+    mocks.write.mockImplementation(async (id, build) => {
+      const row = accounts.find(c => c.id === id);
+      const patch = build(row);
+      if (patch) Object.assign(row, patch);
+      return patch ? row : null;
+    });
+    const originalLocks = accounts.map(c => c[lock]);
+    mocks.fetch.mockImplementation(async () => Response.json({ rate_limit: { ...ordinary, allowed: false, limit_reached: true } }));
+    const firstTime = Date.now() + 10;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(firstTime);
+    try {
+      await recheckCodexQuotaCandidates(accounts);
+      expect(mocks.read.mock.calls.map(([id]) => id)).toEqual(accounts.slice(0, 2).map(c => c.id));
+      mocks.read.mockClear();
+      clock.mockReturnValue(firstTime + 30_000);
+      await recheckCodexQuotaCandidates(accounts);
+      expect(mocks.read.mock.calls.map(([id]) => id)).toContain(accounts[2].id);
+      expect(mocks.read).toHaveBeenCalledTimes(2);
+      expect(accounts.map(c => c[lock])).toEqual(originalLocks);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it("keeps a newer authentication lock when an in-flight quota probe succeeds", async () => {

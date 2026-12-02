@@ -172,6 +172,23 @@ describe("Codex reset credits", () => {
     expect(calls("POST").every(([, request]) => request.body === calls("POST")[0][1].body)).toBe(true);
   });
 
+  it("reports an idempotent already-redeemed result as successful without consuming another card", async () => {
+    let sends = 0;
+    mocks.proxyAwareFetch.mockImplementation(async (_, request) => {
+      if (request.method === "GET") return list(credit("a"), credit("b"));
+      if (++sends === 1) throw new DOMException("Unknown outcome", "TimeoutError");
+      return Response.json({ code: "already_redeemed", windows_reset: 0 });
+    });
+    const { account } = await get();
+    expect((await post(account, "a")).status).toBe(409);
+    const resumed = await post(account, "a", true);
+    expect(resumed.status).toBe(200);
+    expect(await resumed.json()).toMatchObject({ code: "already_redeemed", reset: true, credit: { id: "a" } });
+    expect(calls("POST")).toHaveLength(2);
+    expect(calls("POST")[1][1].body).toBe(calls("POST")[0][1].body);
+    expect(mocks.recheckCodexQuota).toHaveBeenCalledTimes(1);
+  });
+
   it("never substitutes another card after confirmation or sends an unbound redemption", async () => {
     mocks.proxyAwareFetch.mockResolvedValueOnce(list(credit("a"))).mockResolvedValueOnce(list(credit("b")));
     const { account } = await get();
