@@ -30,12 +30,12 @@ describe("stream startup safety", () => {
     expect(await new Response(peek.replacementBody).text()).toBe(text);
   });
 
-  it("retries explicit first-frame overloads only within the configured bound", async () => {
+  it("delegates explicit first-frame overloads without retrying the same account", async () => {
     const executor = new CodexExecutor();
     executor.config = { ...executor.config, retry: { 503: { attempts: 1, delayMs: 0 } } };
     const send = vi.spyOn(BaseExecutor.prototype, "execute").mockImplementation(async () => ({ response: reply(overloaded) }));
     const result = await executor.execute({ body: {}, signal: new AbortController().signal, log });
-    expect(send).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenCalledTimes(1);
     expect(result.response.status).toBe(503);
     expect(result.replaySafe).toBe(true);
   });
