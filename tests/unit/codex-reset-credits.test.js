@@ -11,6 +11,7 @@ vi.mock("../../open-sse/utils/proxyFetch.js", () => ({ proxyAwareFetch: mocks.pr
 vi.mock("open-sse/index.js", () => ({}));
 vi.mock("@/lib/localDb", () => ({ getProviderConnectionById: mocks.getProviderConnectionById }));
 vi.mock("@/lib/network/connectionProxy", () => ({ resolveConnectionProxyConfig: mocks.resolveConnectionProxyConfig }));
+vi.mock("@/sse/services/codexQuota.js", () => ({ recheckCodexQuota: vi.fn() }));
 vi.mock("@/sse/services/tokenRefresh.js", () => ({ checkAndRefreshToken: mocks.checkAndRefreshToken }));
 
 import { GET, POST } from "../../src/app/api/usage/[connectionId]/codex-reset-credits/route.js";

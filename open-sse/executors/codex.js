@@ -402,17 +402,16 @@ export class CodexExecutor extends BaseExecutor {
         const err = json?.error;
         if (err?.type === "usage_limit_reached") {
           const now = Date.now();
-          let resetsAtMs = null;
-          if (typeof err.resets_at === "number" && err.resets_at > 0) {
-            const ms = err.resets_at * 1000;
-            if (ms > now) resetsAtMs = ms;
-          }
-          if (!resetsAtMs && typeof err.resets_in_seconds === "number" && err.resets_in_seconds > 0) {
-            resetsAtMs = now + err.resets_in_seconds * 1000;
-          }
-          if (resetsAtMs) {
-            return { status: 429, message: err.message || bodyText, resetsAtMs };
-          }
+          const absolute = Number.isSafeInteger(err.resets_at) ? err.resets_at * 1000 : 0;
+          const relative = Number.isSafeInteger(err.resets_in_seconds) && err.resets_in_seconds > 0
+            ? now + err.resets_in_seconds * 1000 : 0;
+          const candidate = absolute > now ? absolute : relative;
+          const resetsAtMs = candidate > now && candidate <= 8.64e15 ? candidate : null;
+          const limitId = err.limit_id;
+          const quotaPool = limitId == null ? undefined : ({
+            codex: "normal", code_review: "review", codex_review: "review", "gpt-5.3-codex-spark": "spark",
+          })[limitId] ?? "unknown";
+          return { status: response.status, message: err.message || "Codex usage limit reached", resetsAtMs, codexQuota: { pool: quotaPool } };
         }
       } catch { /* fall through to default */ }
     }

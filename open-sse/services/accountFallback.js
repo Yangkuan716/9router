@@ -144,9 +144,8 @@ export function getModelLockKey(model) {
  */
 export function isModelLockActive(connection, model) {
   const key = getModelLockKey(model);
-  const expiry = connection[key] || connection[MODEL_LOCK_ALL];
-  if (!expiry) return false;
-  return new Date(expiry).getTime() > Date.now();
+  const now = Date.now();
+  return Date.parse(connection[key]) > now || Date.parse(connection[MODEL_LOCK_ALL]) > now;
 }
 
 /**

@@ -1,0 +1,139 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const mocks = vi.hoisted(() => ({ fetch: vi.fn(), refresh: vi.fn(), read: vi.fn(), write: vi.fn(), all: vi.fn() }));
+vi.mock("open-sse/utils/proxyFetch.js", () => ({ proxyAwareFetch: mocks.fetch }));
+vi.mock("@/sse/services/tokenRefresh.js", () => ({ checkAndRefreshToken: mocks.refresh }));
+vi.mock("@/lib/network/connectionProxy", () => ({ resolveConnectionProxyConfig: async () => ({}), pickProxyPoolId: () => null }));
+vi.mock("@/lib/localDb", () => ({
+  getProviderConnections: mocks.all, getProviderConnectionById: mocks.read,
+  updateProviderConnection: mocks.write,
+  getSettings: async () => ({}), getProxyPools: async () => [], validateApiKey: () => false,
+}));
+
+import { getProviderCredentials, markAccountUnavailable } from "../../src/sse/services/auth.js";
+import { getCodexQuotaAvailability } from "../../open-sse/services/usage/codex.js";
+import { recheckCodexQuota } from "../../src/sse/services/codexQuota.js";
+import { CodexExecutor } from "../../open-sse/executors/codex.js";
+import { parseUpstreamError } from "../../open-sse/utils/error.js";
+
+const ordinary = { allowed: true, limit_reached: false, primary_window: { used_percent: 12 }, secondary_window: null };
+const model = "gpt-6.2-sol";
+const lock = `modelLock_${model}`;
+const proof = `codexQuotaLock:${lock}`;
+const reviewModel = "gpt-5.6-luna-review";
+
+describe("Codex quota recovery", () => {
+  let connection;
+  let accountId;
+  const useQuota = () => markAccountUnavailable(connection.id, 429, "quota", "codex", model, Date.now() + 3_600_000, { accountId });
+  const advance = () => new Promise(resolve => setTimeout(resolve, 3));
+  beforeEach(() => {
+    vi.resetAllMocks();
+    accountId = crypto.randomUUID();
+    connection = {
+      id: "connection", provider: "codex", isActive: true, authType: "oauth",
+      accessToken: "fake", refreshToken: "fake-refresh", providerSpecificData: { chatgptAccountId: accountId },
+    };
+    mocks.all.mockImplementation(async ({ provider, isActive }) =>
+      provider === "codex" && (isActive === undefined || connection.isActive) ? [{ ...connection }] : []);
+    mocks.read.mockImplementation(async () => ({ ...connection }));
+    mocks.write.mockImplementation(async (_id, build) => {
+      const patch = typeof build === "function" ? build(connection) : build;
+      if (!patch) return null;
+      connection = { ...connection, ...patch };
+      return connection;
+    });
+    mocks.refresh.mockImplementation(async (_provider, credentials) => credentials);
+    mocks.fetch.mockImplementation(async () => Response.json({ account_id: accountId, rate_limit: ordinary }));
+  });
+
+  it("trusts the typed quota error and preserves a reset farther away than 30 minutes", async () => {
+    const resetsAt = Math.ceil((Date.now() + 3_600_000) / 1000);
+    const parse = type => parseUpstreamError(Response.json({ error: { type, resets_at: resetsAt } }, {
+      status: 429,
+    }), new CodexExecutor());
+    expect(await parse("rate_limit_exceeded")).not.toHaveProperty("codexQuota");
+    const parsed = await parse("usage_limit_reached");
+    expect(parsed.resetsAtMs).toBe(resetsAt * 1000);
+    await markAccountUnavailable(connection.id, 429, "quota", "codex", model, parsed.resetsAtMs, { ...parsed.codexQuota, accountId });
+    expect(Date.parse(connection[lock])).toBeCloseTo(resetsAt * 1000, -2);
+    expect(connection[proof]).toMatchObject({ pool: "normal", accountId });
+  });
+
+  it("restores normal routing, coalescing a parallel probe while other routes can select", async () => {
+    await useQuota();
+    await advance();
+    let finish;
+    let started;
+    const reading = new Promise(resolve => { started = resolve; });
+    mocks.fetch.mockImplementationOnce(() => { started(); return new Promise(resolve => { finish = resolve; }); });
+    const first = getProviderCredentials("codex", null, model);
+    await reading;
+    const second = getProviderCredentials("codex", null, model);
+    expect(await getProviderCredentials("codex", null, "gpt-6.1-terra")).toMatchObject({ connectionId: connection.id });
+    finish(Response.json({ account_id: accountId, rate_limit: ordinary }));
+    expect(await first).toMatchObject({ connectionId: connection.id });
+    expect(await second).toMatchObject({ connectionId: connection.id });
+    expect(mocks.fetch).toHaveBeenCalledTimes(1);
+    expect(connection[lock]).toBeNull();
+  });
+
+  it("preserves unproved and mismatched quota pools and rate-limits unavailable probes", async () => {
+    await useQuota();
+    await markAccountUnavailable(connection.id, 429, "quota", "codex", reviewModel, Date.now() + 3_600_000, { accountId });
+    connection["modelLock_another-model"] = connection[lock];
+    await advance();
+    mocks.fetch.mockImplementation(async () => Response.json({
+      account_id: accountId, rate_limit: { ...ordinary, limit_reached: true }, code_review_rate_limit: ordinary,
+    }));
+    expect(await getProviderCredentials("codex", null, model)).toMatchObject({ allRateLimited: true });
+    expect(await getProviderCredentials("codex", null, model)).toMatchObject({ allRateLimited: true });
+    expect(mocks.fetch).toHaveBeenCalledTimes(1);
+    expect(connection[lock]).toBeTruthy();
+    expect(connection[`modelLock_${reviewModel}`]).toBeNull();
+    expect(connection["modelLock_another-model"]).toBeTruthy();
+  });
+
+  it("keeps a newer authentication lock when an in-flight quota probe succeeds", async () => {
+    await useQuota();
+    await advance();
+    let finish;
+    let started;
+    const reading = new Promise(resolve => { started = resolve; });
+    mocks.fetch.mockImplementationOnce(() => { started(); return new Promise(resolve => { finish = resolve; }); });
+    const selecting = getProviderCredentials("codex", null, model);
+    await reading;
+    await markAccountUnavailable(connection.id, 401, "authentication", "codex", model);
+    finish(Response.json({ rate_limit: ordinary }));
+    expect(await selecting).toMatchObject({ allRateLimited: true });
+    expect(connection[lock]).toBeTruthy();
+    expect(connection[proof]).toBeNull();
+    expect(connection.errorCode).toBe(401);
+  });
+
+  it("requires trustworthy quota windows and rejects a mismatched upstream account", async () => {
+    const malformed = [{}, { ...ordinary, allowed: "true" }, { ...ordinary, primary_window: { used_percent: "0" } },
+      { ...ordinary, secondary_window: undefined }, { ...ordinary, secondary_window: { used_percent: 105 } },
+      { ...ordinary, limit_reached: true }];
+    for (const rate_limit of malformed) {
+      mocks.fetch.mockResolvedValueOnce(Response.json({ rate_limit }));
+      await expect(getCodexQuotaAvailability("test", null, connection.providerSpecificData))
+        .resolves.toMatchObject({ normal: false });
+    }
+    mocks.fetch.mockResolvedValueOnce(Response.json({ account_id: "different", rate_limit: ordinary }));
+    await expect(getCodexQuotaAvailability("test", null, connection.providerSpecificData)).resolves.toBeNull();
+    expect(mocks.fetch.mock.calls[0][1].headers["ChatGPT-Account-ID"]).toBe(accountId);
+  });
+
+  it("only retries a quota 401 via the existing shared refresh and ignores a later network failure", async () => {
+    await useQuota();
+    await advance();
+    mocks.fetch.mockResolvedValueOnce(Response.json({}, { status: 401 })).mockRejectedValueOnce(new Error("offline"));
+    mocks.refresh.mockImplementation(async (_provider, creds, options) =>
+      options.force ? { ...creds, accessToken: "refreshed" } : creds);
+    expect(await recheckCodexQuota(connection, { afterReset: true })).toBe(false);
+    expect(connection[lock]).toBeTruthy();
+    expect(mocks.fetch.mock.calls[1][1].headers.Authorization).toBe("Bearer refreshed");
+    expect(mocks.refresh.mock.calls.filter(([, , options]) => options.force)).toHaveLength(1);
+  });
+});

@@ -15,6 +15,8 @@ import { DEFAULT_HEADROOM_URL } from "@/lib/headroom/detect";
 import { getTransform as getPxpipeTransform } from "@/lib/pxpipe/loader.js";
 import { appendPxpipeEvent } from "@/lib/pxpipe/events.js";
 import { errorResponse, unavailableResponse } from "open-sse/utils/error.js";
+import { codexAccountData } from "@/sse/services/codexAccount.js";
+import { getCodexAccountId } from "open-sse/services/usage/codex.js";
 import { upstreamResponseHeaders } from "open-sse/utils/upstreamHeaders.js";
 import { markExecutionNotStarted } from "open-sse/utils/replaySafety.js";
 import { handleComboChat, handleFusionChat, detectRequiredCapabilities } from "open-sse/services/combo.js";
@@ -350,7 +352,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
         await updateProviderCredentials(credentials.connectionId, {
           ...newCreds,
           existingProviderSpecificData: credentials.providerSpecificData,
-          testStatus: "active"
+          ...(provider !== "codex" && { testStatus: "active" })
         });
       },
       onRequestSuccess: async () => {
@@ -377,9 +379,11 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
 
     // Exhausted Antigravity model is blocked only in RAM cache until upstream resetAt.
     // Do not persist a modelLock_* for this path.
+    const codexQuota = provider === "codex" && result.codexQuota
+      ? { ...result.codexQuota, accountId: getCodexAccountId(codexAccountData(refreshedCredentials)) } : null;
     const shouldFallback = provider === "antigravity" && quotaResetMs
       ? true
-      : (await markAccountUnavailable(credentials.connectionId, result.status, result.error, provider, model, resetsAtMs)).shouldFallback;
+      : (await markAccountUnavailable(credentials.connectionId, result.status, result.error, provider, model, resetsAtMs, codexQuota)).shouldFallback;
 
     if (shouldFallback) {
       log.warn("FALLBACK", `⇄ ACC:${credentials.connectionName} UNAVAILABLE (${result.status}) → NEXT ACCOUNT`);

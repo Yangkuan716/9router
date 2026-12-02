@@ -117,15 +117,46 @@ function getCodexSparkRateLimit(data) {
   }) || null;
 }
 
-export async function getCodexUsage(accessToken, proxyOptions = null) {
+function fetchCodexUsage(accessToken, proxyOptions, providerSpecificData, signal) {
+  return proxyAwareFetch(CODEX_CONFIG.usageUrl, {
+    method: "GET",
+    headers: codexUsageHeaders(accessToken, providerSpecificData),
+    signal,
+  }, proxyOptions);
+}
+
+function isQuotaAvailable(snapshot) {
+  const limit = getCodexRateLimitBody(snapshot);
+  if (limit?.allowed !== true || limit.limit_reached !== false) return false;
+  if (!Object.hasOwn(limit, "primary_window") || !Object.hasOwn(limit, "secondary_window")) return false;
+  const windows = [limit.primary_window, limit.secondary_window].filter(window => window !== null);
+  return windows.length > 0 && windows.every(window => {
+    const used = window?.used_percent;
+    return typeof used === "number" && Number.isFinite(used) && used >= 0 && used < 100;
+  });
+}
+
+export async function getCodexQuotaAvailability(accessToken, proxyOptions, providerSpecificData, signal) {
+  const accountId = getCodexAccountId(providerSpecificData);
+  if (!accountId || !accessToken) return null;
+  const response = await fetchCodexUsage(accessToken, proxyOptions, providerSpecificData, signal);
+  if (response.status === 401) return { unauthorized: true };
+  if (!response.ok) return null;
+  const data = await response.json();
+  if (!data || typeof data !== "object" || (data.account_id != null && data.account_id !== accountId)) return null;
+  const additional = Array.isArray(data.additional_rate_limits) ? data.additional_rate_limits : [];
+  const review = additional.find(entry => ["code_review", "codex_review"].includes(entry?.limit_name));
+  const spark = additional.find(entry => entry?.limit_name === "gpt-5.3-codex-spark");
+  return {
+    normal: isQuotaAvailable(data.rate_limit),
+    review: isQuotaAvailable(data.code_review_rate_limit ?? data.rate_limits_by_limit_id?.code_review ?? review),
+    spark: isQuotaAvailable(data.spark_rate_limit ?? data.rate_limits_by_limit_id?.["gpt-5.3-codex-spark"] ?? spark),
+  };
+}
+
+export async function getCodexUsage(accessToken, proxyOptions = null, providerSpecificData = null) {
   try {
-    const response = await proxyAwareFetch(CODEX_CONFIG.usageUrl, {
-      method: "GET",
-      headers: {
-        "Authorization": `Bearer ${accessToken}`,
-        "Accept": "application/json",
-      },
-    }, proxyOptions);
+    const response = await fetchCodexUsage(accessToken, proxyOptions, providerSpecificData, AbortSignal.timeout(8_000));
 
     if (!response.ok) {
       return { message: `Codex connected. Usage API temporarily unavailable (${response.status}).` };

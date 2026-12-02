@@ -11,6 +11,7 @@ import {
   getCodexRateLimitResetCredits,
   selectCodexResetCredit,
 } from "open-sse/services/usage/codex.js";
+import { recheckCodexQuota } from "@/sse/services/codexQuota.js";
 import { checkAndRefreshToken } from "@/sse/services/tokenRefresh.js";
 
 function failure(code, message, status) {
@@ -68,6 +69,17 @@ async function reconcile(account, operation, credits) {
   return true;
 }
 
+async function syncQuota(context) {
+  try {
+    const latest = await getProviderConnectionById(context.connection.id);
+    if (latest?.isActive && getCodexAccountId(codexAccountData(latest)) === getCodexAccountId(context.data)) {
+      await recheckCodexQuota(latest, { afterReset: true });
+    }
+  } catch (error) {
+    console.warn(`[Codex Reset Credits] Failed to reconcile quota: ${error.name}`);
+  }
+}
+
 export async function GET(_request, { params }) {
   try {
     const { connectionId } = await params;
@@ -77,6 +89,7 @@ export async function GET(_request, { params }) {
     const account = accountKey(context);
     const pending = account ? await getPendingCodexReset(account) : null;
     const unresolved = pending && !await reconcile(account, pending, result.credits);
+    if (pending && !unresolved) await syncQuota(context);
     return Response.json({
       ...result,
       account,
@@ -106,6 +119,7 @@ export async function POST(request, { params }) {
     const pending = await getPendingCodexReset(account);
     if (pending) {
       const resolved = await reconcile(account, pending, credits);
+      if (resolved) await syncQuota(context);
       return resolved
         ? failure("credit_resolved", "The earlier credit is no longer available. Reload before confirming another.", 409)
         : failure("redemption_pending", "The earlier redemption has not been confirmed by Codex.", 409);
@@ -130,6 +144,7 @@ export async function POST(request, { params }) {
     }
     if (result.status < 300 && result.code === "reset" && (!result.creditId || result.creditId === creditId)) {
       await finishCodexReset(account, operation, true);
+      await syncQuota(context);
       return Response.json({
         code: "reset", reset: true, windows_reset: result.windowsReset,
         redeemRequestId: operation.requestId, credit: { id: creditId },
