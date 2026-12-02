@@ -10,7 +10,7 @@ vi.mock("@/lib/localDb", () => ({
   getSettings: async () => ({}), getProxyPools: async () => [], validateApiKey: () => false,
 }));
 
-import { getProviderCredentials, markAccountUnavailable } from "../../src/sse/services/auth.js";
+import { clearAccountError, getProviderCredentials, markAccountUnavailable } from "../../src/sse/services/auth.js";
 import { getCodexQuotaAvailability } from "../../open-sse/services/usage/codex.js";
 import { drainCodexQuotaProbes, recheckCodexQuota, recheckCodexQuotaCandidates } from "../../src/sse/services/codexQuota.js";
 import { CodexExecutor } from "../../open-sse/executors/codex.js";
@@ -62,6 +62,8 @@ describe("Codex quota recovery", () => {
 
   it("restores normal routing, coalescing a parallel probe while other routes can select", async () => {
     await useQuota();
+    connection.backoffLevel = 4;
+    connection.modelLock_expired = new Date(Date.now() - 1000).toISOString();
     await advance();
     let finish;
     let started;
@@ -76,6 +78,23 @@ describe("Codex quota recovery", () => {
     expect(await second).toMatchObject({ connectionId: connection.id });
     expect(mocks.fetch).toHaveBeenCalledTimes(1);
     expect(connection[lock]).toBeNull();
+    expect(connection).toMatchObject({ testStatus: "active", lastError: null, errorCode: null, lastErrorAt: null, backoffLevel: 0 });
+  });
+
+  it("clears stale health fields after successful routing but retains a newer lock", async () => {
+    await useQuota();
+    connection.backoffLevel = 4;
+    const snapshot = { ...connection };
+    await advance();
+    await markAccountUnavailable(connection.id, 401, "authentication", "codex", model);
+    await clearAccountError(connection.id, snapshot, model);
+    expect(connection).toMatchObject({ testStatus: "unavailable", errorCode: 401, lastError: "authentication" });
+    expect(connection[lock]).toBeTruthy();
+    // A later successful request with the current expired lock can clear it.
+    connection[lock] = new Date(Date.now() - 1000).toISOString();
+    await clearAccountError(connection.id, { ...connection }, model);
+    expect(connection[lock]).toBeNull();
+    expect(connection).toMatchObject({ testStatus: "active", lastError: null, errorCode: null, lastErrorAt: null, backoffLevel: 0 });
   });
 
   it("preserves unproved and mismatched quota pools and rate-limits unavailable probes", async () => {
@@ -92,6 +111,8 @@ describe("Codex quota recovery", () => {
     expect(connection[lock]).toBeTruthy();
     expect(connection[`modelLock_${reviewModel}`]).toBeNull();
     expect(connection["modelLock_another-model"]).toBeTruthy();
+    expect(connection.testStatus).toBe("unavailable");
+    expect(connection.errorCode).toBe(429);
   });
 
   it("offers a bounded quota recheck without shortening the persisted lock", async () => {

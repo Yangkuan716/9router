@@ -397,7 +397,7 @@ export async function clearAccountError(connectionId, currentConnection, model =
     for (const key of keysToClear) patch[`codexQuotaLock:${key}`] = null;
     if (allLockKeys.length === keysToClear.length && conn.lastErrorAt === snapshot.lastErrorAt &&
       (conn.testStatus === "unavailable" || conn.lastError)) {
-      patch.testStatus = "active";
+      Object.assign(patch, { testStatus: "active", lastError: null, errorCode: null, lastErrorAt: null, backoffLevel: 0 });
     }
     return Object.keys(patch).length ? patch : null;
   });

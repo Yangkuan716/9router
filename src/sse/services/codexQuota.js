@@ -64,8 +64,11 @@ function recoveryPatch(current, accountId, snapshot, observation) {
     lastErrorRecovered ||= proof.errorAt === current.lastErrorAt;
   }
   if (Object.keys(patch).length === 0) return null;
-  const otherLocks = Object.keys(current).some(key => key.startsWith(MODEL_LOCK_PREFIX) && current[key] && !Object.hasOwn(patch, key));
-  if (lastErrorRecovered && !otherLocks && current.testStatus === "unavailable") patch.testStatus = "active";
+  const otherLocks = Object.keys(current).some(key => key.startsWith(MODEL_LOCK_PREFIX)
+    && Date.parse(current[key]) > Date.now() && !Object.hasOwn(patch, key));
+  if (lastErrorRecovered && !otherLocks && current.testStatus === "unavailable") {
+    Object.assign(patch, { testStatus: "active", lastError: null, errorCode: null, lastErrorAt: null, backoffLevel: 0 });
+  }
   return patch;
 }
 
