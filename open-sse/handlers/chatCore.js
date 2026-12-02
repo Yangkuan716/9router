@@ -34,6 +34,7 @@ import { stripUnsupportedModalities } from "../translator/concerns/modality.js";
 import { prefetchRemoteImages } from "../translator/concerns/prefetch.js";
 import { defaultClaudeToolType, shouldDefaultClaudeToolType } from "../translator/concerns/toolCall.js";
 import { resolveSessionId } from "../utils/sessionManager.js";
+import { requiresReplayProtection } from "../utils/replaySafety.js";
 
 /**
  * Core chat handler - shared between SSE and Worker
@@ -62,8 +63,9 @@ export function stripContinuityFields(body) {
   return body;
 }
 
-export async function handleChatCore({ body, modelInfo, credentials, log, onCredentialsRefreshed, onRequestSuccess, onDisconnect, clientRawRequest, connectionId, userAgent, apiKey, ccFilterNaming, rtkEnabled, headroomEnabled, headroomUrl, headroomCompressUserMessages, headroomTimeoutMs, cavemanEnabled, cavemanLevel, ponytailEnabled, ponytailLevel, customPromptEnabled, customPrompt, reaAllowEnabled, pxpipeEnabled, pxpipeMinChars, pxpipeTimeoutMs, pxpipeTransform, onPxpipeEvent, sourceFormatOverride, providerThinking, providerOverrides, signal, retries = 0, attemptState = { attempts: 0 } }) {
+export async function handleChatCore({ body, modelInfo, credentials, log, onCredentialsRefreshed, onRequestSuccess, onDisconnect, clientRawRequest, connectionId, userAgent, apiKey, ccFilterNaming, rtkEnabled, headroomEnabled, headroomUrl, headroomCompressUserMessages, headroomTimeoutMs, cavemanEnabled, cavemanLevel, ponytailEnabled, ponytailLevel, customPromptEnabled, customPrompt, reaAllowEnabled, pxpipeEnabled, pxpipeMinChars, pxpipeTimeoutMs, pxpipeTransform, onPxpipeEvent, sourceFormatOverride, providerThinking, providerOverrides, signal, attemptState = { attempts: 0 } }) {
   const { provider, model } = modelInfo;
+  const noReplay = requiresReplayProtection(provider);
   const requestStartTime = Date.now();
   // Stable per-session color so all lines of one CLI conversation share a tag
   const sessionSeed = (() => {
@@ -362,7 +364,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   const recordUsage = (tokens, status = "ok", latency = { total: Date.now() - requestStartTime }) => {
     if (usageRecorded) return;
     usageRecorded = true;
-    saveUsageStats({ provider, model, tokens, status, latency, retries, attemptId, retryCount, retriedRequest,
+    saveUsageStats({ provider, model, tokens, status, latency, attemptId, retryCount, retriedRequest,
       connectionId, apiKey, endpoint: clientRawRequest?.endpoint, silent: true });
   };
   let usageRecorded = false;
@@ -433,7 +435,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
       providerSessionId: sessionSeed,
       clientTool,
       signal: streamController.signal,
-      noReplay: true,
+      noReplay,
       log,
       proxyOptions,
       providerOverrides,
@@ -477,7 +479,9 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   }
 
   // Handle 401/403 - try token refresh (skip for noAuth providers)
-  if (!executor.noAuth && replaySafe && providerResponse.status === HTTP_STATUS.UNAUTHORIZED && !streamController.signal.aborted) {
+  if (!executor.noAuth && !streamController.signal?.aborted && (noReplay
+    ? replaySafe && providerResponse.status === HTTP_STATUS.UNAUTHORIZED
+    : [HTTP_STATUS.UNAUTHORIZED, HTTP_STATUS.FORBIDDEN].includes(providerResponse.status))) {
     try {
       // Mutate credentials after each successful refresh: rotating refresh_token
       // providers (xAI/grok-cli) issue a new RT on every refresh; without this,
@@ -490,7 +494,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
           credentials.refreshToken = result.refreshToken;
         }
         return result;
-      }, 1, log);
+      }, noReplay ? 1 : 3, log);
       if (newCredentials?.accessToken || newCredentials?.copilotToken) {
         if (log?.line) log.line(reqTag, "🔑", `TOKEN REFRESHED · ${provider}/${model}`);
         Object.assign(credentials, newCredentials);
@@ -498,7 +502,6 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
           try { await onCredentialsRefreshed(newCredentials); } catch (e) { log?.warn?.("TOKEN", `onCredentialsRefreshed failed: ${e.message}`); }
         }
         try {
-          retries++;
           countDispatch();
           const retryResult = await executor.execute({
             model,
@@ -508,21 +511,27 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
             providerSessionId: sessionSeed,
             clientTool,
             signal: streamController.signal,
-            noReplay: true,
+            noReplay,
             log,
             proxyOptions,
             providerOverrides,
           });
-          providerResponse = retryResult.response;
-          replaySafe = retryResult.replaySafe === true;
-          providerUrl = retryResult.url;
-          providerResponseFormat = retryResult.responseFormat || targetFormat;
+          if (noReplay || retryResult.response.ok) {
+            providerResponse = retryResult.response;
+            replaySafe = retryResult.replaySafe === true;
+            providerUrl = retryResult.url;
+            providerResponseFormat = retryResult.responseFormat || targetFormat;
+          }
         } catch (error) {
-          trackPendingRequest(model, provider, connectionId, false, true);
-          const aborted = signal?.aborted === true;
-          recordUsage(null, aborted ? "cancelled" : "failed_502");
-          return createErrorResult(aborted ? 499 : HTTP_STATUS.BAD_GATEWAY,
-            aborted ? "Request aborted" : formatProviderError(error, provider, model, HTTP_STATUS.BAD_GATEWAY));
+          if (!noReplay && !signal?.aborted) {
+            log?.warn?.("TOKEN", `${provider.toUpperCase()} | retry after refresh failed`);
+          } else {
+            trackPendingRequest(model, provider, connectionId, false, true);
+            const aborted = signal?.aborted === true;
+            recordUsage(null, aborted ? "cancelled" : "failed_502");
+            return createErrorResult(aborted ? 499 : HTTP_STATUS.BAD_GATEWAY,
+              aborted ? "Request aborted" : formatProviderError(error, provider, model, HTTP_STATUS.BAD_GATEWAY));
+          }
         }
       } else {
         log?.warn?.("TOKEN", `${provider.toUpperCase()} | refresh failed`);
@@ -578,8 +587,10 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
     }
   }
 
-  // True non-streaming response
-  if (!stream) {
+  // A protected upstream may return JSON even when it normally forces SSE.
+  // Classify JSON errors before committing a stream or clearing account health.
+  if (!stream || (noReplay && (!clientRequestedStreaming ||
+      providerResponse.headers.get("content-type")?.includes("application/json")))) {
     const result = await handleNonStreamingResponse({ ...sharedCtx, providerResponse, sourceFormat, targetFormat: providerResponseFormat, reqLogger, toolNameMap, customToolNames, namespaceToolMap, trackDone, appendLog });
     if (!result.success) recordUsage(null, signal?.aborted ? "cancelled" : `failed_${result.response.status}`);
     streamController.handleComplete();

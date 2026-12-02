@@ -13,8 +13,8 @@ vi.mock("@/lib/usageDb.js", () => ({
 const { handleChatCore } = await import("../../open-sse/handlers/chatCore.js");
 const tools = [{ type: "namespace", name: "mcp__docs", tools: [{ type: "function", name: "lookup", parameters: { type: "object", properties: {} } }] }];
 
-async function run(provider, body, attemptState) {
-  return handleChatCore({ body, attemptState, modelInfo: { provider, model: "gpt-5" },
+async function run(provider, body, attemptState, onRequestSuccess) {
+  return handleChatCore({ body, attemptState, onRequestSuccess, modelInfo: { provider, model: "gpt-5" },
     credentials: { apiKey: "fixture", providerSpecificData: {} }, connectionId: "fixture", sourceFormatOverride: "openai-responses",
     log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() }, rtkEnabled: false, headroomEnabled: false,
     cavemanEnabled: false, ponytailEnabled: false, pxpipeEnabled: false,
@@ -46,6 +46,29 @@ describe("native and bridged Responses dispatch", () => {
     expect(executeMock).toHaveBeenCalledTimes(3);
     expect(saveUsageMock.mock.calls.map(([entry]) => [entry.retryCount, entry.retriedRequest]))
       .toEqual([[0, false], [1, true], [1, false]]);
+  });
+
+  it.each([["openai", false], ["openai", true], ["openai-compatible-chat-fixture", false]])("rejects a 200 error envelope for %s (stream=%s) without clearing health or replay", async (provider, stream) => {
+    executeMock.mockResolvedValue({
+      response: Response.json({ error: { message: "upstream failed" } }),
+      url: "fixture", headers: {},
+    });
+    const onRequestSuccess = vi.fn();
+    const result = await run(provider, { model: "gpt-5", input: "hello", stream }, undefined, onRequestSuccess);
+    expect(result.success).toBe(false);
+    expect(result.response.status).toBe(502);
+    expect(result.replaySafe).not.toBe(true);
+    expect(executeMock).toHaveBeenCalledTimes(1);
+    expect(onRequestSuccess).not.toHaveBeenCalled();
+    expect(saveUsageMock).toHaveBeenCalledWith(expect.objectContaining({ status: "failed_502" }));
+  });
+
+  it("limits no-replay dispatch to the relevant provider families", async () => {
+    for (const [provider, expected] of [["codex", true], ["openai", true], ["openai-compatible-chat-fixture", true], ["api-airforce", false]]) {
+      executeMock.mockResolvedValueOnce({ response: Response.json({ choices: [{ message: { content: "ok" } }] }), url: "fixture", headers: {} });
+      await run(provider, { model: "gpt-5", input: "hello", stream: false });
+      expect(executeMock.mock.calls.at(-1)[0].noReplay).toBe(expected);
+    }
   });
 
   it.each(["json", "stream", "forced"])("restores the client namespace end-to-end through %s output", async (mode) => {

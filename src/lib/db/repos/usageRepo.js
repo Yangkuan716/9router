@@ -87,8 +87,6 @@ function aggregateEntryToDay(day, entry) {
   day.unknownCostRequests = (day.unknownCostRequests || 0) + unknownCostRequests;
   day.failedAttempts = (day.failedAttempts || 0) + (entry.status && !["ok", "success", "cancelled"].includes(entry.status) ? 1 : 0);
   day.cancelledAttempts = (day.cancelledAttempts || 0) + (entry.status === "cancelled" ? 1 : 0);
-  day.retryAttempts = (day.retryAttempts || 0) + (entry.retries > 0 ? 1 : 0);
-  // Old records contain cumulative ordinals, not a count of extra dispatches.
   if (Number.isSafeInteger(entry.retryCount) && entry.retryCount >= 0) {
     day.extraAttempts = (day.extraAttempts || 0) + entry.retryCount;
     day.retriedRequests = (day.retriedRequests || 0) + (entry.retriedRequest === true ? 1 : 0);
@@ -154,11 +152,11 @@ async function ensureRingInitialized() {
   } catch {}
 }
 
-async function calculateCost(provider, model, tokens, at) {
+async function calculateCost(provider, model, tokens) {
   if (!tokens || !provider || !model || !(tokens.prompt_tokens || tokens.input_tokens || tokens.completion_tokens || tokens.output_tokens)) return null;
   try {
     const { getPricingForModel } = await import("./pricingRepo.js");
-    const pricing = await getPricingForModel(provider, model, at);
+    const pricing = await getPricingForModel(provider, model);
     if (!pricing) return null;
 
     // Delegate the actual math to the single source of truth (avoids the two
@@ -268,7 +266,7 @@ export async function saveRequestUsage(entry) {
     if (!entry.timestamp) entry.timestamp = new Date().toISOString();
     entry.apiKey = keyFingerprint(entry.apiKey);
     if (entry.endpoint) entry.endpoint = entry.endpoint.split(/[?#]/, 1)[0];
-    entry.cost = await calculateCost(entry.provider, entry.model, entry.tokens, entry.timestamp);
+    entry.cost = await calculateCost(entry.provider, entry.model, entry.tokens);
 
     const tokens = entry.tokens || {};
     const promptTokens = tokens.prompt_tokens || tokens.input_tokens || 0;
@@ -310,7 +308,7 @@ export async function saveRequestUsage(entry) {
           entry.connectionId || null, entry.apiKey || null, entry.endpoint || null,
           promptTokens, completionTokens, entry.cost, entry.status || "ok",
           stringifyJson(tokens), stringifyJson({
-            latency: entry.latency, retries: entry.retries, attemptId: entry.attemptId,
+            latency: entry.latency, attemptId: entry.attemptId,
             retryCount: entry.retryCount, retriedRequest: entry.retriedRequest,
             tokenBasis: tokens.estimated ? "estimated" : (promptTokens || completionTokens ? "upstream" : "unknown"),
             costBasis: entry.provider === "codex" ? "api_equivalent" : "estimate",
@@ -431,7 +429,7 @@ export async function getUsageStats(period = "all") {
   const stats = {
     totalRequests: 0,
     totalPromptTokens: 0, totalCompletionTokens: 0, totalCachedTokens: 0, totalCost: 0, totalUnknownCostRequests: 0, totalEstimatedTokenRequests: 0,
-    failedAttempts: 0, cancelledAttempts: 0, retryAttempts: 0,
+    failedAttempts: 0, cancelledAttempts: 0,
     extraAttempts: 0, retriedRequests: 0, retryMeasuredRecords: 0,
     byProvider: {}, byModel: {}, byAccount: {}, byApiKey: {}, byEndpoint: {},
     last10Minutes: [],
@@ -499,7 +497,6 @@ export async function getUsageStats(period = "all") {
       stats.totalEstimatedTokenRequests += day.estimatedTokenRequests || 0;
       stats.failedAttempts += day.failedAttempts || 0;
       stats.cancelledAttempts += day.cancelledAttempts || 0;
-      stats.retryAttempts += day.retryAttempts || 0;
       stats.extraAttempts += day.extraAttempts || 0;
       stats.retriedRequests += day.retriedRequests || 0;
       stats.retryMeasuredRecords += day.retryMeasuredRecords || 0;
@@ -653,7 +650,6 @@ export async function getUsageStats(period = "all") {
       if (r.status === "cancelled") stats.cancelledAttempts++;
       else if (r.status && !["ok", "success"].includes(r.status)) stats.failedAttempts++;
       const retryMeta = parseJson(r.meta, {}) || {};
-      if (retryMeta.retries > 0) stats.retryAttempts++;
       if (Number.isSafeInteger(retryMeta.retryCount) && retryMeta.retryCount >= 0) {
         stats.extraAttempts += retryMeta.retryCount;
         stats.retriedRequests += retryMeta.retriedRequest === true ? 1 : 0;

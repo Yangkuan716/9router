@@ -45,8 +45,8 @@ export class CommandCodeExecutor extends BaseExecutor {
       const result = await super.execute(opts);
       if (!result?.response?.ok || !result.response.body) return result;
 
-      const wrappedResponse = await inspectAndWrapCommandCodeResponse(result.response, opts.model, opts.noReplay);
-      if (!opts.noReplay && !wrappedResponse.ok && attempt < maxRetries) {
+      const wrappedResponse = await inspectAndWrapCommandCodeResponse(result.response, opts.model);
+      if (!wrappedResponse.ok && attempt < maxRetries) {
         const isRetryableStatus = wrappedResponse.status === 502 || wrappedResponse.status === 503 || wrappedResponse.status === 504;
         if (isRetryableStatus) {
           opts.log?.debug?.("RETRY", `CommandCode upstream returned status ${wrappedResponse.status}, retrying ${attempt + 1}/${maxRetries}...`);
@@ -137,7 +137,7 @@ export function parseCommandCodeError(event) {
   return { statusCode, message, type };
 }
 
-export async function inspectAndWrapCommandCodeResponse(originalResponse, model, commitOnFirstEvent = false) {
+export async function inspectAndWrapCommandCodeResponse(originalResponse, model) {
   const reader = originalResponse.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
@@ -192,7 +192,6 @@ export async function inspectAndWrapCommandCodeResponse(originalResponse, model,
         }
 
         if (
-          (commitOnFirstEvent && event?.type) ||
           event?.type === "text-delta" ||
           event?.type === "reasoning-delta" ||
           event?.type === "tool-input-start" ||
@@ -207,9 +206,8 @@ export async function inspectAndWrapCommandCodeResponse(originalResponse, model,
 
       if (stopLoop) break;
     }
-  } catch (error) {
+  } catch {
     try { reader.releaseLock(); } catch { /* ignore */ }
-    if (commitOnFirstEvent) throw error;
     return originalResponse;
   }
 

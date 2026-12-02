@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { BaseExecutor } from "../../open-sse/executors/base.js";
 import { CodexExecutor } from "../../open-sse/executors/codex.js";
 import { handleComboChat } from "../../open-sse/services/combo.js";
-import { markExecutionNotStarted } from "../../open-sse/utils/replaySafety.js";
+import { markExecutionNotStarted, markExecutionNotReplayable } from "../../open-sse/utils/replaySafety.js";
 import { createStreamController } from "../../open-sse/utils/streamHandler.js";
 
 const enc = new TextEncoder();
@@ -73,6 +73,13 @@ describe("combo replay safety", () => {
     const first = new Response("unknown", { status: 503 });
     const handler = vi.fn(async () => first);
     expect(await run(handler)).toBe(first);
+    expect(handler).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not replay a protected response through a custom provider alias", async () => {
+    const result = markExecutionNotReplayable(new Response("unknown", { status: 503 }));
+    const handler = vi.fn(async () => result);
+    expect(await run(handler)).toBe(result);
     expect(handler).toHaveBeenCalledTimes(1);
   });
 

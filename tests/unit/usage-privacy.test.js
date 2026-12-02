@@ -27,9 +27,9 @@ afterAll(() => {
 describe("usage metadata privacy and unknown cost", () => {
   it("retains unknown and estimated metadata without storing the API key or query", async () => {
     await db.saveRequestUsage({ provider: "codex", model: "unpublished-model", apiKey: secret, endpoint: `/v1/chat?token=${secret}`,
-      tokens: { prompt_tokens: 100, completion_tokens: 20, estimated: true }, latency: { total: 71 }, retries: 2 });
+      tokens: { prompt_tokens: 100, completion_tokens: 20, estimated: true }, latency: { total: 71 } });
     const history = await db.getUsageHistory({ model: "unpublished-model" });
-    expect(history[0]).toMatchObject({ cost: null, endpoint: "/v1/chat", meta: { tokenBasis: "estimated", costBasis: "api_equivalent", latency: { total: 71 }, retries: 2 } });
+    expect(history[0]).toMatchObject({ cost: null, endpoint: "/v1/chat", meta: { tokenBasis: "estimated", costBasis: "api_equivalent", latency: { total: 71 } } });
     const persisted = adapter.get("SELECT * FROM usageHistory WHERE model = ?", ["unpublished-model"]);
     const daily = adapter.get("SELECT data FROM usageDaily ORDER BY dateKey DESC LIMIT 1");
     expect(JSON.stringify([persisted, daily])).not.toContain(secret);
@@ -42,11 +42,11 @@ describe("usage metadata privacy and unknown cost", () => {
     }
   });
 
-  it("counts new extra dispatches rather than summing old retry ordinals", async () => {
-    for (const [retryCount, retriedRequest, retries] of [[0, false, 0], [1, true, 1], [2, false, 12]]) {
+  it("counts extra dispatches and retried routes", async () => {
+    for (const [retryCount, retriedRequest] of [[0, false], [1, true], [2, false]]) {
       await db.saveRequestUsage({
         provider: "codex", model: "gpt-6.2-sol", tokens: { prompt_tokens: 10, completion_tokens: 5 },
-        attemptId: crypto.randomUUID(), retryCount, retriedRequest, retries,
+        attemptId: crypto.randomUUID(), retryCount, retriedRequest,
       });
     }
     for (const period of ["24h", "7d"]) {

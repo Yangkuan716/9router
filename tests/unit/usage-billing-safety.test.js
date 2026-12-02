@@ -17,10 +17,8 @@ describe("usage and API-equivalent billing", () => {
     expect(getPricingForModel("codex", "gpt-6.2-unknown")).toBeNull();
   });
 
-  it("uses Google's dated Gemini 3.8 promotion without guessing at its timezone boundary", () => {
-    expect(getPricingForModel("gemini", "gemini-3.8-flash", "2026-12-02T00:00:00Z")).toMatchObject({ input: .75, output: 3.75, cached: .075 });
-    expect(getPricingForModel("gemini", "gemini-3.8-flash", "2027-01-01T00:00:00Z")).toBeNull();
-    expect(getPricingForModel("gemini", "gemini-3.8-flash", "2027-01-02T00:00:00Z")).toMatchObject({ input: 1.5, output: 7.5, cached: .15 });
+  it("uses the standard API estimate without a private promotion calendar", () => {
+    expect(getPricingForModel("gemini", "gemini-3.8-flash")).toMatchObject({ input: 1.5, output: 7.5, cached: .15 });
   });
 
   it("charges Claude cache reads and writes once and honors a zero cache rate", () => {
@@ -41,7 +39,7 @@ describe("usage and API-equivalent billing", () => {
   it("keeps Responses cache, reasoning and estimated provenance, and records failures without usage", () => {
     expect(canonicalizeUsage({ input_tokens: 100, output_tokens: 20, input_tokens_details: { cached_tokens: 30 }, output_tokens_details: { reasoning_tokens: 10 }, estimated: true })).toMatchObject({ cached_tokens: 30, reasoning_tokens: 10, estimated: true });
     saveRequestUsage.mockResolvedValue(undefined);
-    saveUsageStats({ provider: "codex", model: "gpt-6.2-sol", status: "FAILED 502", latency: { total: 19 }, retries: 1, silent: true });
-    expect(saveRequestUsage).toHaveBeenCalledWith(expect.objectContaining({ status: "FAILED 502", latency: { total: 19 }, retries: 1 }));
+    saveUsageStats({ provider: "codex", model: "gpt-6.2-sol", status: "FAILED 502", latency: { total: 19 }, retryCount: 1, silent: true });
+    expect(saveRequestUsage).toHaveBeenCalledWith(expect.objectContaining({ status: "FAILED 502", latency: { total: 19 }, retryCount: 1 }));
   });
 });

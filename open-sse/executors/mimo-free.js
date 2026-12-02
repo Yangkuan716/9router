@@ -128,7 +128,7 @@ export class MimoFreeExecutor extends BaseExecutor {
     return injectSystemMarker(body);
   }
 
-  async execute({ model, body, stream, credentials, signal, log, proxyOptions = null, noReplay = false }) {
+  async execute({ model, body, stream, credentials, signal, log, proxyOptions = null }) {
     let jwt;
     try {
       jwt = await bootstrapJwt(proxyOptions);
@@ -143,7 +143,7 @@ export class MimoFreeExecutor extends BaseExecutor {
     const bodyStr = JSON.stringify(transformedBody);
     log?.debug?.("FETCH", `MIMO-FREE → ${url} | body=${bodyStr.length}B`);
 
-    const response = await proxyAwareFetch(url, { method: "POST", headers, body: bodyStr, signal, noReplay }, proxyOptions);
+    const response = await proxyAwareFetch(url, { method: "POST", headers, body: bodyStr, signal }, proxyOptions);
 
     // On auth failure, invalidate cache and retry once with a fresh JWT
     if (response.status === 401 || response.status === 403) {
@@ -151,7 +151,7 @@ export class MimoFreeExecutor extends BaseExecutor {
       resetJwtCache();
       jwt = await bootstrapJwt(proxyOptions);
       headers["Authorization"] = `Bearer ${jwt}`;
-      const retryResponse = await proxyAwareFetch(url, { method: "POST", headers, body: bodyStr, signal, noReplay }, proxyOptions);
+      const retryResponse = await proxyAwareFetch(url, { method: "POST", headers, body: bodyStr, signal }, proxyOptions);
       return { response: retryResponse, url, headers, transformedBody };
     }
 

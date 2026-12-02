@@ -6,6 +6,7 @@ import { addBufferToUsage, filterUsageForFormat } from "../../utils/usageTrackin
 import { createErrorResult } from "../../utils/error.js";
 import { upstreamResponseHeaders } from "../../utils/upstreamHeaders.js";
 import { HTTP_STATUS } from "../../config/runtimeConfig.js";
+import { requiresReplayProtection } from "../../utils/replaySafety.js";
 import { parseSSEToOpenAIResponse } from "./sseToJsonHandler.js";
 import { unwrapClineEnvelope } from "../../shared/clineEnvelope.js";
 import { buildRequestDetail, extractRequestConfig, extractUsageFromResponse, saveUsageStats, formatDoneLine } from "./requestDetail.js";
@@ -272,6 +273,15 @@ export async function handleNonStreamingResponse({ providerResponse, provider, m
   responseBody = unwrapClineEnvelope(responseBody, provider);
 
   reqLogger.logProviderResponse(providerResponse.status, providerResponse.statusText, providerResponse.headers, responseBody);
+  if (requiresReplayProtection(provider)) {
+    const upstreamError = responseBody?.error || responseBody?.response?.error;
+    if (upstreamError || responseBody?.status === "failed" || responseBody?.response?.status === "failed") {
+      appendLog({ status: `FAILED ${HTTP_STATUS.BAD_GATEWAY}` });
+      recordUsage?.(extractUsageFromResponse(responseBody), "failed_502");
+      return createErrorResult(HTTP_STATUS.BAD_GATEWAY,
+        typeof upstreamError === "string" ? upstreamError : upstreamError?.message || "Upstream response failed");
+    }
+  }
   if (onRequestSuccess) {
     Promise.resolve()
       .then(onRequestSuccess)

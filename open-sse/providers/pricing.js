@@ -352,7 +352,7 @@ export function matchPattern(pattern, model) {
  * @param {string} model
  * @returns {object|null}
  */
-export function getPricingForModel(provider, model, at = new Date()) {
+export function getPricingForModel(provider, model) {
   if (!model) return null;
 
   // 1. Provider-specific override
@@ -370,14 +370,6 @@ export function getPricingForModel(provider, model, at = new Date()) {
     baseModel = baseModel.replace(/^(gemini-4-(?:hydrogen|carbon|argon))-(?:low|medium|high|xhigh)$/i, "$1");
   }
   const rate = MODEL_PRICING[baseModel] || MODEL_PRICING[model];
-  if (rate && /^gemini-3\.8-flash(?:-(?:low|medium|high))?$/i.test(baseModel)) {
-    // Google publishes a date, but no timezone for the promotional transition.
-    // Do not guess during the boundary day when either rate could apply.
-    const time = new Date(at).getTime();
-    if (!Number.isFinite(time) || (time >= Date.parse("2026-12-31T00:00:00Z") && time < Date.parse("2027-01-02T00:00:00Z"))) return null;
-    const promo = time < Date.parse("2026-12-31T00:00:00Z");
-    return { input: promo ? 0.75 : 1.50, output: promo ? 3.75 : 7.50, cached: promo ? 0.075 : 0.15 };
-  }
   if (rate) return rate;
 
   return null;

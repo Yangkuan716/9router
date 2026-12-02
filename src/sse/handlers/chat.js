@@ -18,7 +18,7 @@ import { errorResponse, unavailableResponse } from "open-sse/utils/error.js";
 import { codexAccountData } from "@/sse/services/codexAccount.js";
 import { getCodexAccountId } from "open-sse/services/usage/codex.js";
 import { upstreamResponseHeaders } from "open-sse/utils/upstreamHeaders.js";
-import { markExecutionNotStarted, markExecutionUnknown } from "open-sse/utils/replaySafety.js";
+import { markExecutionNotStarted, markExecutionNotReplayable, requiresReplayProtection } from "open-sse/utils/replaySafety.js";
 import { handleComboChat, handleFusionChat, detectRequiredCapabilities } from "open-sse/services/combo.js";
 import { augmentModelsWithCapacityAdapter, withCapacityAdapterStripping, getActiveAdapterStrategy } from "open-sse/services/capacityAdapter.js";
 import { handleBypassRequest } from "open-sse/utils/bypassHandler.js";
@@ -268,6 +268,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
   }
 
   const { provider, model } = modelInfo;
+  const noReplay = requiresReplayProtection(provider);
 
   // Routing shown in the unified "▶" line (client model → provider/model)
 
@@ -318,7 +319,6 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
     const result = await handleChatCore({
       body: { ...body, model: `${provider}/${model}` },
       signal: request?.signal,
-      retries: excludeConnectionIds.size,
       attemptState,
       modelInfo: { provider, model },
       credentials: refreshedCredentials,
@@ -365,9 +365,9 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
       }
     });
 
-    if (result.success) return result.response;
-    if (request?.signal?.aborted || !result.replaySafe) return markExecutionUnknown(result.response);
-    markExecutionNotStarted(result.response);
+    if (result.success) return noReplay ? markExecutionNotReplayable(result.response) : result.response;
+    if (request?.signal?.aborted || (noReplay && !result.replaySafe)) return markExecutionNotReplayable(result.response);
+    if (noReplay) markExecutionNotStarted(result.response);
 
     // Antigravity 409/429: refresh live quota to get exact resetAt before locking
     let quotaResetMs = null;

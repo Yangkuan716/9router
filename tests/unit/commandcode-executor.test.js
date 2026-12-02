@@ -199,7 +199,7 @@ describe("inspectAndWrapCommandCodeResponse", () => {
 });
 
 describe("CommandCode in Combo Fallback", () => {
-  it("does not fall back on an ambiguous CommandCode 503", async () => {
+  it("automatically falls back to next model when commandcode returns 503 error", async () => {
     const log = {
       info: vi.fn(),
       warn: vi.fn(),
@@ -244,8 +244,13 @@ describe("CommandCode in Combo Fallback", () => {
       comboStrategy: "fallback",
     });
 
-    expect(comboResponse.ok).toBe(false);
-    expect(comboResponse.status).toBe(503);
-    expect(handleSingleModel).toHaveBeenCalledExactlyOnceWith(expect.anything(), "commandcode/poolside/laguna-s-2.1-free");
+    expect(comboResponse.ok).toBe(true);
+    expect(comboResponse.status).toBe(200);
+
+    const data = await comboResponse.json();
+    expect(data.choices[0].message.content).toBe("Fallback success!");
+    expect(handleSingleModel).toHaveBeenCalledTimes(2);
+    expect(handleSingleModel).toHaveBeenNthCalledWith(1, expect.anything(), "commandcode/poolside/laguna-s-2.1-free");
+    expect(handleSingleModel).toHaveBeenNthCalledWith(2, expect.anything(), "openai/gpt-4o-mini");
   });
 });
