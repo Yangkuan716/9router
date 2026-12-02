@@ -4,6 +4,7 @@ const fs = require("fs");
 const crypto = require("crypto");
 
 const origCreate = http.createServer.bind(http);
+let appServer;
 
 // Per-process secret proving x-9r-real-ip was stamped below rather than sent by the client.
 // A bare `next start` / `next dev` never loads this file, so it cannot produce a matching
@@ -39,6 +40,7 @@ http.createServer = (...args) => {
     return handler(req, res);
   };
   const server = origCreate(...rest, wrapped);
+  appServer ??= server;
   const origEmit = server.emit;
   // JBR 25 sends h2c upgrades that the HTTP/1.1 server would otherwise close.
   server.emit = function (event, ...eventArgs) {
@@ -89,6 +91,30 @@ http.createServer = (...args) => {
 };
 
 if (require.main === module) {
+  process.env.NEXT_MANUAL_SIG_HANDLE = "1";
+  let stopping = false;
+  const shutdown = async () => {
+    if (stopping) return;
+    stopping = true;
+    const deadline = setTimeout(() => {
+      appServer?.closeAllConnections();
+      console.error("[Shutdown] Graceful stop timed out");
+      process.exit(1);
+    }, 15_000);
+    try {
+      if (appServer?.listening) {
+        await new Promise((resolve, reject) => appServer.close(error => error ? reject(error) : resolve()));
+      }
+      await global.__9routerStopApp?.();
+      clearTimeout(deadline);
+      process.exit(0);
+    } catch (error) {
+      console.error("[Shutdown] Failed:", error);
+      process.exit(1);
+    }
+  };
+  process.once("SIGINT", shutdown);
+  process.once("SIGTERM", shutdown);
   const standalone = path.join(__dirname, "server.js");
   if (fs.existsSync(standalone)) {
     require(standalone);

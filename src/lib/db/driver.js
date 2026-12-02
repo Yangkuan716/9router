@@ -114,3 +114,10 @@ export function getAdapterSync() {
   if (!state.instance) throw new Error("[DB] adapter not initialized — await getAdapter() first");
   return state.instance;
 }
+
+export async function closeDatabase() {
+  const adapter = state.instance || await state.initPromise;
+  adapter?.close();
+  state.instance = null;
+  state.initPromise = null;
+}

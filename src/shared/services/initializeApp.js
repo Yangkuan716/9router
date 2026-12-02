@@ -62,8 +62,11 @@ export async function initializeApp() {
       const cleanup = () => {
         stopApp().finally(() => process.exit());
       };
-      process.on("SIGINT", cleanup);
-      process.on("SIGTERM", cleanup);
+      global.__9routerStopApp = stopApp;
+      if (!process.env.NEXT_MANUAL_SIG_HANDLE) {
+        process.on("SIGINT", cleanup);
+        process.on("SIGTERM", cleanup);
+      }
       process.on("exit", () => { try { removeAllDNSEntriesSync(); } catch { /* ignore */ } });
       g.signalHandlersRegistered = true;
     }
@@ -102,6 +105,10 @@ export async function stopApp() {
   try { removeAllDNSEntriesSync(); } catch { /* best effort */ }
   try { killAllBridges(); } catch { /* best effort */ }
   killCloudflared();
+  const { flushRequestDetails } = await import("@/lib/db/repos/requestDetailsRepo.js");
+  await flushRequestDetails();
+  const { closeDatabase } = await import("@/lib/db/driver.js");
+  await closeDatabase();
   g.started = false;
 }
 
