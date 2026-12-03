@@ -82,6 +82,33 @@ describe("Antigravity → Claude", () => {
 });
 
 describe("Antigravity executor", () => {
+  it("converts real Responses-style namespace schemas and cleans the final Antigravity wire request", () => {
+    const model = "gemini-4-hydrogen-high";
+    const credentials = { projectId: "project-1", connectionId: "conn-1" };
+    const params = { type: "object", properties: {
+      query: { type: "string", encrypted: true, strict: false, cache_control: {type: "ephemeral"} },
+      encrypted: { type: "string", description: "An actual parameter" },
+      options: { type: "array", items: { type: "object", properties: { secret: { type: "string", encrypted: true } } } },
+    }, required: ["query", "encrypted"] };
+    const body = { model, input: "Find a value", stream: true, tools: [
+      {type: "namespace", name: "mcp__fixture", tools: [{type: "function", name: "lookup", parameters: params}]},
+      {type: "custom", name: "apply_patch", description: "Raw patch"},
+    ] };
+    const translated = translateRequest(FORMATS.OPENAI_RESPONSES, FORMATS.ANTIGRAVITY, model, structuredClone(body), true, credentials, "antigravity");
+    const out = new AntigravityExecutor().transformRequest(model, translated, true, credentials);
+    const declarations = out.request.tools.flatMap(t => t.functionDeclarations || []);
+    const alias = Object.keys(translated._namespaceToolMap).find(name => translated._namespaceToolMap[name].namespace === "mcp__fixture" && translated._namespaceToolMap[name].name === "lookup");
+    expect(alias).toBeDefined();
+    const lookup = declarations.find(t => t.name === alias);
+    expect(lookup).toBeDefined();
+    expect(lookup.parameters.properties.query).toEqual({type: "string"});
+    expect(lookup.parameters.properties.encrypted).toEqual({type: "string", description: "An actual parameter"});
+    expect(lookup.parameters.required).toEqual(["query", "encrypted"]);
+    expect(lookup.parameters.properties.options.items.properties.secret).toEqual({type: "string"});
+    expect(declarations.find(t => t.name.includes("apply_patch")).parameters.properties.input.type).toBe("string");
+    expect(body.tools[0].tools[0].parameters.properties.query.encrypted).toBe(true);
+  });
+
   it.each(["optional", "~optional"])("strips %s from nested tool schemas", (annotation) => {
     const out = new AntigravityExecutor().transformRequest("gemini-2.5-pro", {
       request: {

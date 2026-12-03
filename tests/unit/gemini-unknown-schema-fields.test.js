@@ -153,3 +153,33 @@ describe("cleanJSONSchemaForAntigravity strips errorMessage recursively (#4283)"
     expect(result.properties.n.description).toBe("A number");
   });
 });
+
+describe("Codex/MCP tool schema annotations (#4169, #5378)", () => {
+  it("removes incompatible annotations at nested schema nodes without deleting actual argument names", () => {
+    const schema = {
+      type: "object", strict: true, $id: "fixture",
+      properties: {
+        message: { type: "string", description: "message", encrypted: true, cache_control: { type: "ephemeral" } },
+        encrypted: { type: "boolean", encrypted: false, example: false },
+        cache_control: { type: "string" }, strict: { type: "boolean" },
+        default: { type: "string" }, "x-option": { type: "string" },
+        properties: { type: "string" }, items: { type: "string" }, required: { type: "string" },
+        const: { type: "string" }, type: { type: "string" },
+        nested: { type: "array", items: { type: "object", properties: {
+          value: { type: "string", encrypted: true, strict: false, $id: "nested", example: "x" },
+        }, required: ["value"] } },
+      },
+      required: ["message", "encrypted", "cache_control", "strict", "default", "x-option", "properties", "items", "required", "const", "type"],
+    };
+    const result = cleanJSONSchemaForAntigravity(structuredClone(schema));
+    expect(result).not.toHaveProperty("strict");
+    expect(result).not.toHaveProperty("$id");
+    expect(Object.keys(result.properties).sort()).toEqual(Object.keys(schema.properties).sort());
+    expect(result.required).toEqual(schema.required);
+    expect(result.properties.message).toEqual({ type: "string", description: "message" });
+    expect(result.properties.encrypted).toEqual({ type: "boolean" });
+    expect(result.properties.nested.items.properties.value).toEqual({ type: "string" });
+    expect(result.properties.nested.items.required).toEqual(["value"]);
+    expect(cleanJSONSchemaForAntigravity(structuredClone(result))).toEqual(result);
+  });
+});
