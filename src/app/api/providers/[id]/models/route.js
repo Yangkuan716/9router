@@ -18,7 +18,7 @@ import { NOUS_MODELS_URL, normalizeNousModels } from "open-sse/services/nous.js"
 import { resolveCommandCodeModels } from "open-sse/services/commandcodeModels.js";
 import { getCapabilitiesForModel } from "open-sse/providers/capabilities.js";
 import { getThinkingLevels } from "open-sse/providers/thinkingLevels.js";
-import codexProvider from "open-sse/providers/registry/codex.js";
+import { fetchCodexModels } from "@/sse/services/codexModelCatalog.js";
 
 /**
  * Fill in what the provider omitted, in the field names the pickers already read.
@@ -50,9 +50,6 @@ const withModelCapabilities = (provider, models) => {
 };
 
 const GEMINI_CLI_MODELS_URL = "https://cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels";
-
-// Model discovery must identify as the same Codex CLI version as inference.
-const CODEX_MODELS_URL = `https://chatgpt.com/backend-api/codex/models?client_version=${codexProvider.transport.cliVersion}`;
 
 const parseOpenAIStyleModels = (data) => {
   if (Array.isArray(data)) return data;
@@ -244,15 +241,7 @@ const PROVIDER_MODELS_CONFIG = {
   codex: {
     customResolver: buildOAuthResolver({
       refreshFn: (conn) => refreshCodexToken(conn.refreshToken),
-      fetchFn: (token) => fetch(CODEX_MODELS_URL, {
-        method: "GET",
-        headers: {
-          "Content-Type": "application/json",
-          "Accept": "application/json",
-          "Authorization": `Bearer ${token}`,
-          "originator": "codex_cli_rs"
-        }
-      }),
+      fetchFn: (token) => fetchCodexModels(token),
       parseFn: parseCodexModels,
       errorLabel: "Failed to fetch Codex models"
     })

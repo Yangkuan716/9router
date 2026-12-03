@@ -24,6 +24,7 @@ import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
 import { capabilitiesFromServiceKind, getCapabilitiesForModel, aggregateComboCapabilities } from "open-sse/providers/capabilities.js";
 import { getThinkingLevels } from "open-sse/providers/thinkingLevels.js";
 import { resolveLiveCatalog } from "@/sse/services/liveModelCatalog.js";
+import { resolveCodexNativeModels } from "@/sse/services/codexModelCatalog.js";
 
 // Qoder shares one live resolver across intl (qoder) and CN (qoder-cn); the
 // credentials carry the provider id so qoderModels picks the right region's
@@ -371,10 +372,11 @@ export async function buildModelsList(kindFilter, options = {}) {
   // 9router instance's fetchCompatibleModelIds — skip dynamic fetch to break
   // cross-instance recursive loops.
   const skipDynamicFetch = options.skipDynamicFetch === true;
+  const codexCatalog = typeof options.codexClientVersion === "string";
   let connections = [];
   try {
     connections = await getProviderConnections();
-    connections = connections.filter(c => c.isActive !== false);
+    connections = connections.filter(c => c.isActive !== false && (!codexCatalog || ["codex", "antigravity"].includes(c.provider)));
   } catch (e) {
     console.log("Could not fetch providers, returning all models");
   }
@@ -415,9 +417,11 @@ export async function buildModelsList(kindFilter, options = {}) {
     }
   }
 
+  if (codexCatalog && !connections.length) return [];
+
   // Include no-auth free providers (e.g. opencode) so their models are exposed in /v1/models
   for (const [id, provider] of Object.entries(FREE_PROVIDERS || {})) {
-    if (provider?.noAuth && !activeConnectionByProvider.has(id)) {
+    if (!codexCatalog && provider?.noAuth && !activeConnectionByProvider.has(id)) {
       activeConnectionByProvider.set(id, {
         id: "noauth",
         provider: id,
@@ -436,7 +440,7 @@ export async function buildModelsList(kindFilter, options = {}) {
 
   // Combos first (filtered by kind). Web combos expose `kind` so AI knows search vs fetch.
   for (const combo of combos) {
-    if (!comboMatchesKinds(combo, kindFilter)) continue;
+    if (codexCatalog || !comboMatchesKinds(combo, kindFilter)) continue;
     const entry = {
       id: combo.name,
       object: "model",
@@ -502,7 +506,7 @@ export async function buildModelsList(kindFilter, options = {}) {
         || staticAlias
       ).trim();
       const providerModels = PROVIDER_MODELS[staticAlias] || [];
-      const accountCatalog = providerId === "openai" || providerId === "antigravity";
+      const accountCatalog = providerId === "openai" || providerId === "antigravity" || (codexCatalog && providerId === "codex");
       const providerConnections = accountCatalog ? connections.filter(c => c.provider === providerId) : [conn];
       const enabledModels = accountCatalog
         ? providerConnections.flatMap(c => Array.isArray(c.providerSpecificData?.enabledModels) ? c.providerSpecificData.enabledModels : [])
@@ -519,6 +523,7 @@ export async function buildModelsList(kindFilter, options = {}) {
       let liveModelKindById = new Map();
       let liveCapabilitiesById = new Map();
       let liveThinkingById = new Map();
+      let nativeModelsById = new Map();
 
       let rawModelIds = hasExplicitEnabledModels
         ? Array.from(
@@ -537,15 +542,23 @@ export async function buildModelsList(kindFilter, options = {}) {
       // Config-driven live catalog override (e.g. Kiro returns dynamic
       // -thinking/-agentic variants per account). On failure, fall back to
       // whatever rawModelIds already holds.
-      const liveResolver = LIVE_MODEL_RESOLVERS[providerId];
+      const liveResolver = codexCatalog && providerId === "codex"
+        ? c => resolveCodexNativeModels(c, options.codexClientVersion) : LIVE_MODEL_RESOLVERS[providerId];
+      if (codexCatalog) rawModelIds = [];
       if (liveResolver && (accountCatalog || !hasExplicitEnabledModels)) {
         try {
           const live = accountCatalog
-            ? { models: [...new Map((await Promise.all(providerConnections.map(liveResolver))).flatMap(r => r?.models || []).map(m => [m.id, m])).values()] }
+            ? { models: [...new Map((await Promise.all(providerConnections.map(async c => {
+                const result = await liveResolver(c);
+                const allowed = c.providerSpecificData?.enabledModels;
+                return codexCatalog && Array.isArray(allowed) && allowed.length
+                  ? (result?.models || []).filter(m => [m.id, `${outputAlias}/${m.id}`, `${staticAlias}/${m.id}`].some(id => allowed.includes(id)))
+                  : result?.models || [];
+              }))).flat().map(m => [m.id, m])).values()] }
             : await liveResolver(conn);
           if (live?.models?.length) {
             rawModelIds = live.models.map((m) => m.id);
-            if (accountCatalog && hasExplicitEnabledModels) {
+            if (!codexCatalog && accountCatalog && hasExplicitEnabledModels) {
               rawModelIds = rawModelIds.filter(id => enabledModels.includes(id) || enabledModels.includes(`${outputAlias}/${id}`) || enabledModels.includes(`${staticAlias}/${id}`));
             }
             liveModelKindById = new Map(
@@ -563,6 +576,7 @@ export async function buildModelsList(kindFilter, options = {}) {
               } : m.capabilities])
             );
             liveThinkingById = new Map(live.models.filter(m => Array.isArray(m.thinking_levels)).map(m => [m.id, m.thinking_levels]));
+            if (codexCatalog) nativeModelsById = new Map(live.models.filter(m => m.nativeModel).map(m => [m.id, m.nativeModel]));
           }
         } catch (err) {
           console.log(`Live model fetch failed for ${providerId}: ${err?.message || err}`);
@@ -625,7 +639,7 @@ export async function buildModelsList(kindFilter, options = {}) {
         })
         .filter((modelId) => typeof modelId === "string" && modelId.trim() !== "");
 
-      const mergedModelIds = Array.from(new Set([...modelIds, ...customModelIds, ...aliasModelIds]));
+      const mergedModelIds = Array.from(new Set(codexCatalog ? modelIds : [...modelIds, ...customModelIds, ...aliasModelIds]));
 
       for (const modelId of mergedModelIds) {
         // Resolve kind: prefer custom/live metadata, then static, then ID heuristics.
@@ -642,6 +656,7 @@ export async function buildModelsList(kindFilter, options = {}) {
           object: "model",
           owned_by: outputAlias,
         };
+        if (codexCatalog && nativeModelsById.has(modelId)) model.nativeModel = nativeModelsById.get(modelId);
         // Live-catalog resolvers (kiro/qoder/github/clinepass) mostly only return
         // { id, name } — no per-model capability data. Fall back to the same
         // pattern-matched capabilities the dashboard uses (useModelCaps.js) so
